@@ -1,0 +1,55 @@
+name: R1 GLSMAC Debug corrective qualification
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/r1-glsmac-debug.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  glsmac:
+    if: github.repository == 'SemperSupra/strategy-game-foundry'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Build exact upstream Debug scripting test executable
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          E="$RUNNER_TEMP/evidence"
+          mkdir -p "$E"
+          git clone --no-checkout https://github.com/afwbkbc/glsmac.git "$RUNNER_TEMP/source"
+          cd "$RUNNER_TEMP/source"
+          git checkout --detach 81ab9d48c6159bbc9e4ff03b17027cd8638d81a2
+          test "$(git rev-parse HEAD)" = 81ab9d48c6159bbc9e4ff03b17027cd8638d81a2
+          git submodule update --init --recursive
+          git rev-parse HEAD > "$E/source.txt"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends cmake ninja-build build-essential libfreetype-dev libsdl2-dev libsdl2-image-dev libglu-dev libglew-dev libossp-uuid-dev libyaml-cpp-dev
+          g++ --version > "$E/compiler.txt"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug 2>&1 | tee "$E/configure.log"
+          timeout 35m cmake --build build --parallel 2 2>&1 | tee "$E/build.log"
+      - name: Native headless GSE self-tests, explicit completion witness
+        if: steps.build.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/source"
+          E="$RUNNER_TEMP/evidence"
+          exe="$(find "$PWD/build" -type f -name GLSMAC -executable -print -quit)"
+          test -n "$exe"
+          mkdir -p "$RUNNER_TEMP/profile" "$RUNNER_TEMP/empty-install"
+          "$exe" --help > "$E/help.txt"
+          "$exe" --version > "$E/version.txt"
+          timeout 5m "$exe" --prefix "$RUNNER_TEMP/profile" --datapath "$PWD/GLSMAC_data" --smacpath "$RUNNER_TEMP/empty-install" --gse-tests 2>&1 | tee "$E/gse-tests.log"
+          grep -F 'All tests passed.' "$E/gse-tests.log"
+          if grep -F '!!! TEST FAILED:' "$E/gse-tests.log"; then exit 1; fi
+      - name: Retain logs only
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: glsmac-debug-gse-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence/
+          if-no-files-found: warn
+          retention-days: 7
