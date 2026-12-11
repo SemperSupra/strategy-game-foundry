@@ -1,0 +1,35 @@
+name: R2 public browser delivery probe
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/r2-browser-delivery.yml'
+      - 'rdte/public-browser/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Recover pinned public Cedar and browser harness
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/evidence"
+          git clone --no-checkout https://github.com/SemperSupra/oxce-mod-studio.git "$RUNNER_TEMP/donor"
+          git -C "$RUNNER_TEMP/donor" checkout --detach d1f419d23d69f2f0bb703f6928377fa9f0b0fc5b
+          core="$RUNNER_TEMP/donor/rdte/cedar/core.mjs"
+          test "$(git hash-object "$core")" = e8b0173f30a3ba9f68cf866abc2657568b5b8e5e
+          npm install --prefix "$RUNNER_TEMP/browser" --no-save --ignore-scripts playwright@1.58.2
+          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium
+          CEDAR_CORE="$core" PLAYWRIGHT_MODULE="$RUNNER_TEMP/browser/node_modules/playwright/index.mjs" EVIDENCE="$RUNNER_TEMP/evidence" node rdte/public-browser/probe.mjs | tee "$RUNNER_TEMP/evidence/browser.log"
+      - name: Retain generic browser evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: generic-delivery-browser
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 7
