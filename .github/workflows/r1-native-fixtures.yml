@@ -1,0 +1,132 @@
+name: R1 native fixture qualification
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/r1-native-fixtures.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  opense4:
+    if: github.repository == 'SemperSupra/strategy-game-foundry'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 75
+    env:
+      CC: gcc
+      CXX: g++
+    steps:
+      - name: Fetch exact public upstream and build
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          E="$RUNNER_TEMP/evidence"
+          mkdir -p "$E"
+          git clone --no-checkout https://github.com/lowlevelmetal/OpenSE4.git "$RUNNER_TEMP/source"
+          cd "$RUNNER_TEMP/source"
+          git checkout --detach ade8a5d43aebf59f2955054c918272dda4b3737e
+          test "$(git rev-parse HEAD)" = ade8a5d43aebf59f2955054c918272dda4b3737e
+          git submodule update --init --recursive
+          git rev-parse HEAD > "$E/source.txt"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends glslc libsdl3-dev libvulkan-dev libegl1 libegl-mesa0 libgl1-mesa-dri libgles2
+          g++ --version > "$E/compiler.txt"
+          cmake --preset debug 2>&1 | tee "$E/configure.log"
+          timeout 45m cmake --build --preset debug --parallel 3 2>&1 | tee "$E/build.log"
+      - name: Native programs and fixture data acceptance
+        if: steps.build.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/source"
+          E="$RUNNER_TEMP/evidence"
+          unset OPENSE4_CLASSIC_DATA
+          mkdir -p "$RUNNER_TEMP/empty-data" "$RUNNER_TEMP/user"
+          export OPENSE4_USER_DIR="$RUNNER_TEMP/user"
+          build/debug/opense4 --help > "$E/client-help.txt"
+          build/debug/opense4-server --help > "$E/server-help.txt"
+          build/debug/opense4-datacheck tests/fixtures/minimal_dataset 2>&1 | tee "$E/datacheck.log"
+          grep -F '0 errors' "$E/datacheck.log"
+          set +e
+          build/debug/opense4-datacheck "$RUNNER_TEMP/empty-data" > "$E/negative-empty.log" 2>&1
+          rc=$?
+          set -e
+          test "$rc" -eq 2
+          grep -F 'No data set found' "$E/negative-empty.log"
+      - name: Corrected native test suite using upstream sharding
+        if: always() && steps.build.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/source"
+          unset OPENSE4_CLASSIC_DATA
+          timeout 20m bash .github/scripts/run_tests_parallel.sh build/debug/tests/opense4_tests 3 2>&1 | tee "$RUNNER_TEMP/evidence/unit-tests.log"
+      - name: Offscreen game setup and UI at two layouts with upstream original fixtures
+        if: always() && steps.build.outcome == 'success'
+        env:
+          SDL_VIDEO_DRIVER: offscreen
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/source"
+          unset OPENSE4_CLASSIC_DATA
+          timeout 12m python3 tools/run_input_tests.py --fixture-data --small --renderer=opengl --jobs 2 --timeout 180 --output "$RUNNER_TEMP/evidence/input" game-setup window-title-bar-front 2>&1 | tee "$RUNNER_TEMP/evidence/input-tests.log"
+      - name: Retain logs and fixture screen captures
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: opense4-native-fixtures-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/evidence/*.txt
+            ${{ runner.temp }}/evidence/*.log
+            ${{ runner.temp }}/evidence/input/**/*.png
+            ${{ runner.temp }}/evidence/input/**/*.log
+          if-no-files-found: warn
+          retention-days: 7
+  glsmac:
+    if: github.repository == 'SemperSupra/strategy-game-foundry'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Build exact upstream FastDebug scripting test executable
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          E="$RUNNER_TEMP/evidence"
+          mkdir -p "$E"
+          git clone --no-checkout https://github.com/afwbkbc/glsmac.git "$RUNNER_TEMP/source"
+          cd "$RUNNER_TEMP/source"
+          git checkout --detach 81ab9d48c6159bbc9e4ff03b17027cd8638d81a2
+          test "$(git rev-parse HEAD)" = 81ab9d48c6159bbc9e4ff03b17027cd8638d81a2
+          git submodule update --init --recursive
+          git rev-parse HEAD > "$E/source.txt"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends cmake ninja-build build-essential libfreetype-dev libsdl2-dev libsdl2-image-dev libglu-dev libglew-dev libossp-uuid-dev libyaml-cpp-dev
+          g++ --version > "$E/compiler.txt"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=FastDebug 2>&1 | tee "$E/configure.log"
+          timeout 30m cmake --build build --parallel 2 2>&1 | tee "$E/build.log"
+      - name: Native headless GSE self-tests, explicit completion witness
+        if: steps.build.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/source"
+          E="$RUNNER_TEMP/evidence"
+          exe="$(find "$PWD/build" -type f -name GLSMAC -executable -print -quit)"
+          test -n "$exe"
+          mkdir -p "$RUNNER_TEMP/profile" "$RUNNER_TEMP/empty-install"
+          "$exe" --help > "$E/help.txt"
+          "$exe" --version > "$E/version.txt"
+          timeout 5m "$exe" --prefix "$RUNNER_TEMP/profile" --datapath "$PWD/GLSMAC_data" --smacpath "$RUNNER_TEMP/empty-install" --gse-tests 2>&1 | tee "$E/gse-tests.log"
+          grep -F 'All tests passed.' "$E/gse-tests.log"
+          if grep -F '!!! TEST FAILED:' "$E/gse-tests.log"; then exit 1; fi
+      - name: Retain logs only
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: glsmac-gse-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence/
+          if-no-files-found: warn
+          retention-days: 7
