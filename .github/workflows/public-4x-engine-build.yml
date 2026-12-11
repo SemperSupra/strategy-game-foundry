@@ -1,0 +1,138 @@
+name: 4X upstream corrective build baseline
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/public-4x-engine-build.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.repository == 'SemperSupra/strategy-game-foundry'
+    name: Build ${{ matrix.engine }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+          - engine: freeciv21
+            repo: longturn/freeciv21
+            sha: 50d2b2a1e555cf1bfa5213ccbc36a4464fa618cd
+          - engine: opense4
+            repo: lowlevelmetal/OpenSE4
+            sha: ade8a5d43aebf59f2955054c918272dda4b3737e
+    steps:
+      - name: Pinned public upstream build and available tests
+        shell: bash
+        env:
+          ENGINE: ${{ matrix.engine }}
+          UPSTREAM: ${{ matrix.repo }}
+          SOURCE_SHA: ${{ matrix.sha }}
+        run: |
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          E="$RUNNER_TEMP/engine-evidence"
+          mkdir -p "$E"
+          printf 'stage\texit_code\telapsed_seconds\n' > "$E/stages.tsv"
+          printf 'engine=%s\nrepo=%s\nexpected_sha=%s\nrun_id=%s\nrun_attempt=%s\n' "$ENGINE" "$UPSTREAM" "$SOURCE_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$E/identity.txt"
+          uname -a >> "$E/identity.txt"
+          cat /etc/os-release >> "$E/identity.txt"
+          nproc >> "$E/identity.txt"
+          free -m >> "$E/identity.txt"
+          stage() {
+            local name="$1" start rc
+            shift
+            start=$(date +%s)
+            set +e
+            timeout --kill-after=20s 30m "$@" 2>&1 | tee "$E/$name.log"
+            rc=${PIPESTATUS[0]}
+            set -e
+            printf '%s\t%s\t%s\n' "$name" "$rc" "$(( $(date +%s) - start ))" >> "$E/stages.tsv"
+            return "$rc"
+          }
+          printf 'Original game files not provided. Gameplay parity NOT_TESTED. No binaries exported.\n' > "$E/scope.txt"
+          stage clone git clone --no-checkout "https://github.com/$UPSTREAM.git" "$RUNNER_TEMP/engine-source"
+          cd "$RUNNER_TEMP/engine-source"
+          stage checkout git checkout --detach "$SOURCE_SHA"
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          git rev-parse HEAD >> "$E/identity.txt"
+          stage submodules git submodule update --init --recursive
+          case "$ENGINE" in
+            opense4)
+              stage apt_update sudo apt-get update -qq
+              stage dependencies sudo apt-get install -y --no-install-recommends g++ cmake ninja-build glslc libsdl3-dev libvulkan-dev
+              export CC=gcc CXX=g++
+              "$CXX" --version >> "$E/identity.txt"
+              stage configure cmake --preset debug
+              stage build cmake --build --preset debug --parallel 2
+              stage tests ctest --preset debug --output-on-failure --timeout 120 --no-tests=error
+              ;;
+            freeciv21)
+              stage apt_update sudo apt-get update -qq
+              stage dependencies sudo apt-get install -y --no-install-recommends git cmake ninja-build g++ python3 python3-venv gettext qt6-base-dev qt6-multimedia-dev qt6-svg-dev libkf6archive-dev liblua5.3-dev libsqlite3-dev libsdl2-mixer-dev libunwind-dev libdw-dev ca-certificates
+              g++ --version >> "$E/identity.txt"
+              stage configure cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+              stage build cmake --build build --parallel 2
+              stage tests ctest --test-dir build --output-on-failure --timeout 120 --no-tests=error
+              ;;
+            *) exit 2 ;;
+          esac
+          printf 'Original game files not provided. Gameplay parity NOT_TESTED. No binaries exported.\n' > "$E/scope.txt"
+      - name: Publish stage summary
+        if: always()
+        shell: bash
+        run: |
+          E="$RUNNER_TEMP/engine-evidence"
+          if [ -f "$E/stages.tsv" ]; then
+            cat "$E/stages.tsv" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Retain logs only
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: upstream-build-${{ matrix.engine }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/engine-evidence/*.txt
+            ${{ runner.temp }}/engine-evidence/*.tsv
+            ${{ runner.temp }}/engine-evidence/*.log
+          if-no-files-found: warn
+          retention-days: 7
+  freeee-windows:
+    if: github.repository == 'SemperSupra/strategy-game-foundry'
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - name: Pinned public source and NUnit reproduction
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $e = Join-Path $env:RUNNER_TEMP 'freeee-evidence'
+          New-Item -ItemType Directory -Force $e | Out-Null
+          $sha = 'f7060141c2641dd8688d7ea498898e9b07dfb610'
+          "upstream=ekolis/FrEee`nsha=$sha`nrun=$env:GITHUB_RUN_ID" | Set-Content "$e/identity.txt"
+          git clone --no-checkout https://github.com/ekolis/FrEee.git "$env:RUNNER_TEMP/engine-source"
+          Set-Location "$env:RUNNER_TEMP/engine-source"
+          git checkout --detach $sha
+          if ((git rev-parse HEAD).Trim() -ne $sha) { throw 'source mismatch' }
+          if (-not (dotnet --list-sdks | Select-String '^11\.0\.100 ')) {
+            Invoke-WebRequest https://dot.net/v1/dotnet-install.ps1 -OutFile "$env:RUNNER_TEMP/dotnet-install.ps1"
+            Get-FileHash "$env:RUNNER_TEMP/dotnet-install.ps1" | Out-File "$e/sdk-install-hash.txt"
+            & "$env:RUNNER_TEMP/dotnet-install.ps1" -Version 11.0.100 -InstallDir "$env:RUNNER_TEMP/dotnet-11"
+            $env:DOTNET_ROOT = "$env:RUNNER_TEMP/dotnet-11"
+            $env:PATH = "$env:DOTNET_ROOT;$env:PATH"
+          }
+          dotnet --info | Out-File "$e/sdk.txt"
+          dotnet restore FrEee.Tests/FrEee.Tests.csproj "-p:SolutionDir=$PWD/" 2>&1 | Tee-Object "$e/restore.log"
+          dotnet build FrEee.Tests/FrEee.Tests.csproj --configuration Release --no-restore "-p:SolutionDir=$PWD/" 2>&1 | Tee-Object "$e/build.log"
+          dotnet test FrEee.Tests/FrEee.Tests.csproj --configuration Release --no-build --no-restore "-p:SolutionDir=$PWD/" --logger "trx;LogFileName=tests.trx" --results-directory "$e" 2>&1 | Tee-Object "$e/tests.log"
+      - name: Retain logs and test receipt only
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: freeee-windows-receipt
+          path: ${{ runner.temp }}/freeee-evidence/*
+          if-no-files-found: warn
+          retention-days: 7
