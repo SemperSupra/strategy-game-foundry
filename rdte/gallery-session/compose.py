@@ -22,6 +22,7 @@ s=(root/'rdte/product-smoke/core.go').read_text();assert s.count('type RNG struc
 s='package main\nimport("encoding/json";"fmt";"math";"sort")\n'+s[s.index('type RNG struct'):s.index('type State struct')]
 s=once(s,'func evo(in Evo)[]Candidate','func evo(in Evo,engine string)[]Candidate')
 s=once(s,'g=cross(rr,a.Genome,b.Genome)','g=engineCross(engine,rr,a.Genome,b.Genome)')
-s=once(s,'g=mutate(rr,g,clamp(s.Mutation))','g=engineMutate(engine,rr,g,clamp(s.Mutation))')
-s=once(s,'g=mutate(rr,g,clamp(s.Mutation))','g=engineMutate(engine,rr,g,clamp(s.Mutation))')
+old='g=mutate(rr,g,clamp(s.Mutation))'
+assert s.count(old)==2
+s=s.replace(old,'g=engineMutate(engine,rr,g,clamp(s.Mutation))')
 (build/'ga.go').write_text(s)
