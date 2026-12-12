@@ -32,6 +32,9 @@ pos=[(-.35,0,0),(.35,0,0),(-.35,1,0),(.35,1,0),(-.35,2,0),(.35,2,0)]
 flat=lambda xs:[n for x in xs for n in x]
 pa=add(flat(pos),'f','VEC3',5126,6,[-.35,0,0],[.35,2,0],34962)
 na=add([0,0,1]*6,'f','VEC3',5126,6,target=34962)
+# Distinct per-vertex color witness: a flat, uniformly lit material can validly produce only two image colors.
+# Retain the predeclared image oracle; this treatment makes gradient/attribute rendering independently observable.
+co=add(flat([(1.,.2,.1),(.1,1.,.2),(.2,.3,1.),(1.,.8,.1),(.8,.1,1.),(.1,1.,1.)]),'f','VEC3',5126,6,target=34962)
 jo=add(flat([(0,0,0,0)]*2+[(0,1,0,0)]*2+[(1,0,0,0)]*2),'H','VEC4',5123,6,target=34962)
 we=add(flat([(1.,0,0,0)]*2+[(.5,.5,0,0)]*2+[(1.,0,0,0)]*2),'f','VEC4',5126,6,target=34962)
 ix=add([0,1,2,1,3,2,2,3,4,3,5,4],'H','SCALAR',5123,12,[0],[5],34963)
@@ -42,7 +45,7 @@ ib=add(identity+second,'f','MAT4',5126,2)
 tm=add([0.,1.],'f','SCALAR',5126,2,[0],[1])
 tr=add([0,1,0,.5,1,0],'f','VEC3',5126,2)
 mw=add([0.,1.],'f','SCALAR',5126,2)
-doc=dict(asset=dict(version='2.0',generator='original synthetic instrument'),scene=0,scenes=[dict(nodes=[0,2])],nodes=[dict(name='root_joint',children=[1]),dict(name='tip_joint',translation=[0,1,0]),dict(name='instrument',mesh=0,skin=0,weights=[0])],skins=[dict(joints=[0,1],inverseBindMatrices=ib,skeleton=0)],meshes=[dict(weights=[0],extras=dict(targetNames=['extension']),primitives=[dict(attributes=dict(POSITION=pa,NORMAL=na,JOINTS_0=jo,WEIGHTS_0=we),indices=ix,material=0,targets=[dict(POSITION=mo)])])],materials=[dict(doubleSided=True,pbrMetallicRoughness=dict(baseColorFactor=[.2,.7,.9,1],metallicFactor=0,roughnessFactor=1))],animations=[dict(name='bend_extend',samplers=[dict(input=tm,output=tr,interpolation='LINEAR'),dict(input=tm,output=mw,interpolation='LINEAR')],channels=[dict(sampler=0,target=dict(node=1,path='translation')),dict(sampler=1,target=dict(node=2,path='weights'))])],buffers=[dict(byteLength=len(buf))],bufferViews=views,accessors=access)
+doc=dict(asset=dict(version='2.0',generator='original synthetic instrument'),scene=0,scenes=[dict(nodes=[0,2])],nodes=[dict(name='root_joint',children=[1]),dict(name='tip_joint',translation=[0,1,0]),dict(name='instrument',mesh=0,skin=0,weights=[0])],skins=[dict(joints=[0,1],inverseBindMatrices=ib,skeleton=0)],meshes=[dict(weights=[0],extras=dict(targetNames=['extension']),primitives=[dict(attributes=dict(POSITION=pa,NORMAL=na,COLOR_0=co,JOINTS_0=jo,WEIGHTS_0=we),indices=ix,material=0,targets=[dict(POSITION=mo)])])],materials=[dict(doubleSided=True,pbrMetallicRoughness=dict(baseColorFactor=[1,1,1,1],metallicFactor=0,roughnessFactor=1))],animations=[dict(name='bend_extend',samplers=[dict(input=tm,output=tr,interpolation='LINEAR'),dict(input=tm,output=mw,interpolation='LINEAR')],channels=[dict(sampler=0,target=dict(node=1,path='translation')),dict(sampler=1,target=dict(node=2,path='weights'))])],buffers=[dict(byteLength=len(buf))],bufferViews=views,accessors=access)
 raw=json.dumps(doc,separators=(',',':')).encode();raw+=b' '*((-len(raw))%4);buf+=b'\0'*((-len(buf))%4)
 glb=struct.pack('<4sII',b'glTF',2,12+8+len(raw)+8+len(buf))+struct.pack('<I4s',len(raw),b'JSON')+raw+struct.pack('<I4s',len(buf),b'BIN\0')+buf
 (out/'instrument.glb').write_bytes(glb)
