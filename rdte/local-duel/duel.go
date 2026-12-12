@@ -11,11 +11,11 @@ type GameRNG struct{raw uint64}
 func(r *GameRNG)next()float64{r.raw+=0x6d2b79f5;t:=uint32(r.raw);t=(t^(t>>15))*(t|1);t^=t+(t^(t>>7))*(t|61);return float64(t^(t>>14))/4294967296}
 type Input struct{Controls;Fire,FireSecondary bool}
 type Pair struct{P1,P2 Input}
-type DuelCase struct{Mode,Class string;Seed int;Lives int;Inputs []Pair}
+type DuelCase struct{Mode,Class string;Seed int;Lives int;SentinelX,SentinelY float64;Inputs []Pair}
 type E struct{Ship;Kind,Owner,Class,Color string;Radius,Life,InitialLife,InitialRadius,Growth,Invul,Primary,Secondary float64;Active bool}
 type World struct{Mode,Class string;Tick int;Rng GameRNG;Entities []*E;Particles []float64;Score,Lives map[string]int;Countdown *float64;GameOver bool}
 func shipAt(x,y,angle float64,owner,class string,invul float64)*E{s:=startShip(class);s.X,s.Y,s.Rotation=x,y,angle;return &E{Ship:s,Kind:"ship",Owner:owner,Class:class,Radius:10,Invul:invul,Active:true}}
-func create(c DuelCase)*World{return &World{Mode:c.Mode,Class:c.Class,Rng:GameRNG{uint64(c.Seed)},Entities:[]*E{shipAt(160,210,0,"p1",c.Class,0),shipAt(480,210,math.Pi,"p2","standard",0),&E{Ship:Ship{X:5,Y:5},Kind:"asteroid",Radius:1,Active:true}},Score:map[string]int{"p1":0,"p2":0},Lives:map[string]int{"p1":c.Lives,"p2":c.Lives}}}
+func create(c DuelCase)*World{return &World{Mode:c.Mode,Class:c.Class,Rng:GameRNG{uint64(c.Seed)},Entities:[]*E{shipAt(160,210,0,"p1",c.Class,0),shipAt(480,210,math.Pi,"p2","standard",0),&E{Ship:Ship{X:c.SentinelX,Y:c.SentinelY},Kind:"asteroid",Radius:1,Active:true}},Score:map[string]int{"p1":0,"p2":0},Lives:map[string]int{"p1":c.Lives,"p2":c.Lives}}}
 func wrap(s *Ship){if s.X<0{s.X+=640}else if s.X>640{s.X-=640};if s.Y<0{s.Y+=420}else if s.Y>420{s.Y-=420}}
 func (w *World)fire(e *E,s *Ship,input Input,newShots *[]*E){
  if e.Primary>0{e.Primary-=dt};if e.Secondary>0{e.Secondary-=dt}
@@ -61,4 +61,4 @@ func cloneMap(m map[string]int)map[string]int{n:=map[string]int{};for k,v:=range
 func (w *World)observe()Obs{es:=[]map[string]any{};for _,e:=range w.Entities{if !e.Active{continue};x:=map[string]any{"kind":e.Kind,"owner":e.Owner,"x":e.X,"y":e.Y,"vx":e.VX,"vy":e.VY,"rotation":e.Rotation,"radius":e.Radius};if e.Kind=="ship"{x["class"]=e.Class;x["energy"]=e.Energy;x["angularVelocity"]=e.Angular;x["shield"]=e.Shield;x["thrusting"]=e.Thrusting;x["steeringDirection"]=e.Steer;x["primary"]=e.Primary;x["secondary"]=e.Secondary;x["invul"]=e.Invul}else if e.Kind=="projectile"{x["life"]=e.Life;x["color"]=e.Color};es=append(es,x)}
  var cd *float64;if w.Countdown!=nil{v:=*w.Countdown;cd=&v};return Obs{w.Tick,w.checksum(),w.Rng.raw,cloneMap(w.Score),cloneMap(w.Lives),len(w.Particles),w.GameOver,cd,es}}
 type Trace struct{Mode,Class string;Seed int;States []Obs}
-func main(){raw,e:=io.ReadAll(io.LimitReader(os.Stdin,2000001));if e!=nil||len(raw)>2000000{panic("input budget")};var cases []DuelCase;if e=json.Unmarshal(raw,&cases);e!=nil{panic(e)};if len(cases)<1||len(cases)>24{panic("case budget")};out:=[]Trace{};for _,c:=range cases{w:=create(c);tr:=Trace{Mode:c.Mode,Class:c.Class,Seed:c.Seed,States:[]Obs{}};if len(c.Inputs)>720{panic("tick budget")};for _,in:=range c.Inputs{w.physics(in);w.collisions();tr.States=append(tr.States,w.observe());if w.GameOver{break}};out=append(out,tr)};b,e:=json.Marshal(out);if e!=nil{panic(e)};fmt.Println(string(b))}
+func main(){raw,e:=io.ReadAll(io.LimitReader(os.Stdin,5000001));if e!=nil||len(raw)>5000000{panic("input budget")};var cases []DuelCase;if e=json.Unmarshal(raw,&cases);e!=nil{panic(e)};if len(cases)<1||len(cases)>24{panic("case budget")};out:=[]Trace{};for _,c:=range cases{w:=create(c);tr:=Trace{Mode:c.Mode,Class:c.Class,Seed:c.Seed,States:[]Obs{}};if len(c.Inputs)>720{panic("tick budget")};for _,in:=range c.Inputs{w.physics(in);w.collisions();tr.States=append(tr.States,w.observe());if w.GameOver{break}};out=append(out,tr)};b,e:=json.Marshal(out);if e!=nil{panic(e)};fmt.Println(string(b))}
