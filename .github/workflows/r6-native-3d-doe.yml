@@ -1,0 +1,70 @@
+name: R6 native 3D framework comparators
+on:
+  pull_request:
+    paths: ['rdte/native-3d-doe/**','.github/workflows/r6-native-3d-doe.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-3d:
+    strategy:
+      fail-fast: false
+      matrix:
+        framework: [godot, bevy]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WGPU_BACKEND: vulkan
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          ev="$RUNNER_TEMP/evidence"; mkdir -p "$ev"
+          src="$PWD/rdte/native-3d-doe"
+          git fetch --depth=1 https://github.com/SemperSupra/strategy-game-foundry.git b23dc9283c9a6c0a72597c88da5353633001c2f7
+          git show b23dc9283c9a6c0a72597c88da5353633001c2f7:rdte/render-doe/fixture.py > "$RUNNER_TEMP/fixture.py"
+          git show b23dc9283c9a6c0a72597c88da5353633001c2f7:rdte/render-doe/visual-check.py > "$RUNNER_TEMP/visual-check.py"
+          python3 "$RUNNER_TEMP/fixture.py" "$ev"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth mesa-utils mesa-vulkan-drivers libvulkan1 libx11-dev libxi-dev libxkbcommon-dev python3-pil unzip
+          { uname -a; lscpu; xvfb-run -a glxinfo -B; rustc --version; cargo --version; } > "$ev/venue.txt"
+          cd "$RUNNER_TEMP"
+          if [ "${{ matrix.framework }}" = godot ]; then
+            curl -fsSL --retry 2 -o godot.zip https://github.com/godotengine/godot-builds/releases/download/4.4.1-stable/Godot_v4.4.1-stable_linux.x86_64.zip
+            sha256sum godot.zip > "$ev/godot-archive.sha256"
+            unzip -q godot.zip
+            cp -r "$src/godot" ./project
+            binary="$RUNNER_TEMP/Godot_v4.4.1-stable_linux.x86_64"
+            "$binary" --version | tee "$ev/version.txt"
+          else
+            cp -r "$src/bevy" ./project
+            cd project
+            cargo generate-lockfile
+            cp Cargo.lock "$ev/"
+            /usr/bin/time -v cargo build --locked > "$ev/build.log" 2>&1
+            binary="$PWD/target/debug/synthetic-render-probe"
+          fi
+          stat -c '%s' "$binary" > "$ev/binary-size.txt"
+          for idx in 0 4; do
+            for mode in 2d 25d 3d; do
+              for rep in 0 1; do
+                img="$ev/$mode-$idx-$rep.png"
+                if [ "${{ matrix.framework }}" = godot ]; then
+                  timeout 90s xvfb-run -a "$binary" --path "$RUNNER_TEMP/project" --rendering-method gl_compatibility --resolution 640x480 -- "$ev/fixture.json" "$idx" "$mode" "$img" | tee -a "$ev/render.log"
+                else
+                  timeout 90s xvfb-run -a "$binary" "$ev/fixture.json" "$idx" "$mode" "$img" | tee -a "$ev/render.log"
+                fi
+                /usr/bin/python3 "$RUNNER_TEMP/visual-check.py" "$img" | tee -a "$ev/visual.jsonl"
+              done
+            done
+          done
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: ${{ matrix.framework }}-native-comparator
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 7
