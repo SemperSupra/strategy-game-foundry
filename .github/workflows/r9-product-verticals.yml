@@ -1,0 +1,80 @@
+name: R9 actual product vertical and native viewer smoke
+on:
+  pull_request:
+    paths: ['rdte/product-verticals/**','.github/workflows/r9-product-verticals.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  product:
+    strategy:
+      fail-fast: false
+      matrix:
+        workload: [evo, osd]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      GOTOOLCHAIN: go1.25.0
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          src="$PWD/rdte/product-verticals"; ev="$RUNNER_TEMP/evidence"; mkdir -p "$ev"
+          mkdir "$RUNNER_TEMP/probe"; cd "$RUNNER_TEMP/probe"
+          if [ "${{ matrix.workload }}" = evo ]; then
+            repo=https://github.com/SemperSupra/EvoForge.git
+            ref=02d587a0d684fb59af5d097ca6b81dfd5c87bf0a
+          else
+            repo=https://github.com/mark-e-deyoung/open-space-duel.git
+            ref=060c4af0ab07aac95db37b228d2cfbefc5fdb638
+          fi
+          git init -q donor; git -C donor fetch --depth=1 "$repo" "$ref"; git -C donor checkout --detach FETCH_HEAD
+          test "$(git -C donor rev-parse HEAD)" = "$ref"
+          printf '%s\n' "$ref" > "$ev/reference.commit"; cp donor/LICENSE "$ev/reference.LICENSE"
+          cp "$src/browser.mjs" .
+          npm init -y >/dev/null
+          npm install --ignore-scripts --save-exact esbuild@0.21.5 playwright@1.58.2
+          cp package-lock.json "$ev/"
+          if [ "${{ matrix.workload }}" = evo ]; then
+            node "$src/evo.mjs" "$PWD/donor" "$ev" | tee "$ev/reference.log"
+          else
+            cp "$src/osd.ts" .
+            npx esbuild osd.ts --bundle --platform=node --format=esm --outfile=oracle.mjs
+            npx esbuild osd.ts --bundle --platform=browser --format=esm --outfile="$ev/bundle.js"
+            node --input-type=module -e 'import {suite} from "./oracle.mjs";import {writeFileSync} from "node:fs";const s=suite();writeFileSync(process.argv[1],JSON.stringify(s));console.log(JSON.stringify({replays:s.length,ticks:s.reduce((n,x)=>n+x.states.length,0),end:s.map(x=>x.states.at(-1).checksum)}))' "$ev/replay.json" | tee "$ev/reference.log"
+          fi
+          npx playwright install --with-deps chromium
+          node browser.mjs "$ev" "${{ matrix.workload }}" | tee "$ev/browser.log"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth mesa-utils libgl1-mesa-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev libxkbcommon-dev libwayland-dev libxxf86vm-dev libasound2-dev python3-pil
+          xvfb-run -a glxinfo -B > "$ev/venue.txt"
+          if [ "${{ matrix.workload }}" = evo ]; then /usr/bin/python3 "$src/verify.py" "$ev" evo prepare; fi
+          mkdir "$RUNNER_TEMP/build"; cd "$RUNNER_TEMP/build"; cp "$src/native.go" main.go
+          go mod init example.invalid/vertical
+          go get github.com/gen2brain/raylib-go/raylib@v0.55.1
+          go mod tidy; cp go.mod go.sum "$ev/"
+          go build -trimpath -o viewer .
+          mkdir -p package/data
+          cp viewer package/
+          cp "$ev/reference.LICENSE" package/
+          if [ "${{ matrix.workload }}" = evo ]; then
+            cp "$ev/gallery.json" "$ev"/emblem-*.png "$ev"/motif-*.png package/data/
+          else
+            cp "$ev/replay.json" package/data/
+          fi
+          tar -czf "$ev/native-portable.tgz" package
+          sha256sum "$ev/native-portable.tgz" > "$ev/package.sha256"
+          mkdir "$RUNNER_TEMP/installed"; tar -xzf "$ev/native-portable.tgz" -C "$RUNNER_TEMP/installed"
+          cd "$RUNNER_TEMP/installed/package"
+          timeout 90s xvfb-run -a ./viewer "${{ matrix.workload }}" "$PWD/data" "$ev" | tee "$ev/native.log"
+          /usr/bin/python3 "$src/verify.py" "$ev" "${{ matrix.workload }}" compare | tee "$ev/verify.log"
+          rm "$ev/native-portable.tgz"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: r9-${{ matrix.workload }}-vertical
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 7
