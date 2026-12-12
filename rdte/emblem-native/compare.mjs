@@ -1,0 +1,2 @@
+import {readFile} from 'node:fs/promises';import {join} from 'node:path';import assert from 'node:assert/strict';
+const dir=process.argv[2];const expected=JSON.parse(await readFile(join(dir,'expected.json'),'utf8')),got=JSON.parse(await readFile(join(dir,'native.json'),'utf8'));assert.deepEqual(got,expected);console.log(JSON.stringify({native:'PASS',exactRGBA:got.length,goldens:44,additional:got.length-44}));
