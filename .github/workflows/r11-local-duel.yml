@@ -1,0 +1,68 @@
+name: R11 native bounded local duel canonical replay
+on:
+  pull_request:
+    paths: ['rdte/local-duel/**','.github/workflows/r11-local-duel.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  duel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      GOTOOLCHAIN: go1.25.0
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
+        with:
+          go-version: '1.25.0'
+          cache: false
+      - run: |
+          set -euo pipefail
+          src="$PWD/rdte/local-duel"; ev="$RUNNER_TEMP/evidence"; mkdir -p "$ev"
+          test "$(git hash-object rdte/native-flight/flight.go)" = 20728e00931993b3ac56ceb43b562741877b22a0
+          test "$(git hash-object rdte/product-smoke/core.go)" = a7872abebdf529b427d0c2c8c0c46650405b6237
+          mkdir "$RUNNER_TEMP/probe"; cd "$RUNNER_TEMP/probe"
+          git init -q donor; git -C donor fetch --depth=1 https://github.com/mark-e-deyoung/open-space-duel.git 060c4af0ab07aac95db37b228d2cfbefc5fdb638; git -C donor checkout --detach FETCH_HEAD
+          test "$(git -C donor rev-parse HEAD)" = 060c4af0ab07aac95db37b228d2cfbefc5fdb638
+          cp donor/LICENSE "$ev/reference.LICENSE"; git -C donor rev-parse HEAD > "$ev/reference.commit"
+          cp "$src/reference.ts" .
+          npm init -y >/dev/null
+          npm install --ignore-scripts --save-exact esbuild@0.21.5
+          cp package-lock.json "$ev/"
+          npx esbuild reference.ts --bundle --platform=node --format=esm --outfile=reference.mjs
+          node reference.mjs "$ev" | tee "$ev/reference.log"
+          python3 "$src/compose.py" "$GITHUB_WORKSPACE/rdte/native-flight/flight.go"
+          python3 -c 'from pathlib import Path;import sys;s=Path(sys.argv[1]).read_text();a="type State struct";b="type Agreement struct";assert s.count(a)==s.count(b)==1;Path("steer.go").write_text("package main\nimport \"math\"\n"+s[s.index(a):s.index(b)])' "$GITHUB_WORKSPACE/rdte/product-smoke/core.go"
+          cp "$src/duel.go" .
+          sha256sum flight.go steer.go duel.go > "$ev/source.sha256"
+          { go version; node --version; } > "$ev/venue.txt"
+          # Same complete reference fixture; baseline is an explicit negative control.
+          go build -trimpath -o "$RUNNER_TEMP/duel" flight.go steer.go duel.go
+          "$RUNNER_TEMP/duel" < "$ev/input.json" > "$ev/native.json"
+          set +e
+          node "$src/compare.mjs" "$ev" > "$ev/baseline.log"
+          baseline=$?
+          set -e
+          cat "$ev/baseline.log"
+          test "$baseline" -ne 0
+          node --input-type=module -e 'import fs from "node:fs";import assert from "node:assert/strict";const r=JSON.parse(fs.readFileSync(process.argv[1]));assert.equal(r.mismatches,2);assert.equal(r.groups.steeringDirection,2);assert.equal(r.matchedChecksums,5332)' "$ev/diagnostic.json"
+          mv "$ev/diagnostic.json" "$ev/baseline-diagnostic.json"
+          mv "$ev/native.json" "$ev/baseline-native.json"
+          python3 "$src/compose.py" "$GITHUB_WORKSPACE/rdte/native-flight/flight.go" principal
+          sha256sum flight.go steer.go duel.go > "$ev/candidate-source.sha256"
+          go build -trimpath -o "$RUNNER_TEMP/duel-principal" flight.go steer.go duel.go
+          "$RUNNER_TEMP/duel-principal" < "$ev/input.json" > "$ev/native.json"
+          node "$src/compare.mjs" "$ev" | tee "$ev/compare.log"
+          # Targeted exact sign checks against JS, including arbitrarily small nonzero headings.
+          cp "$src/heading_test.go" .
+          go test -v flight.go steer.go heading_test.go | tee "$ev/heading.log"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: r11-local-duel
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 7
