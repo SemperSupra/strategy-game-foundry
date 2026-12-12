@@ -1,0 +1,67 @@
+name: R11 compiled motif exact raster and shape projection
+on:
+  pull_request:
+    paths: ['rdte/motif-native/**','.github/workflows/r11-motif-native.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compiled:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 18
+    env:
+      GOTOOLCHAIN: go1.25.0
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
+        with:
+          go-version: '1.25.0'
+          cache: false
+      - shell: bash
+        run: |
+          set -euo pipefail
+          src="$PWD/rdte/motif-native"; ev="$RUNNER_TEMP/evidence"; mkdir -p "$ev"
+          mkdir "$RUNNER_TEMP/probe"; cd "$RUNNER_TEMP/probe"
+          git init -q donor
+          git -C donor fetch --depth=1 https://github.com/SemperSupra/EvoForge.git 02d587a0d684fb59af5d097ca6b81dfd5c87bf0a
+          git -C donor checkout --detach FETCH_HEAD
+          test "$(git -C donor rev-parse HEAD)" = 02d587a0d684fb59af5d097ca6b81dfd5c87bf0a
+          test "$(git -C donor hash-object src/engines/mosaic/motif-lab.mjs)" = 9b925ac2d8742d63a4b0483bfd69d019dcfe3bbb
+          test "$(git -C donor hash-object src/engines/mosaic/motif-shapes.mjs)" = 2f4583c4ae6b466fe6e2495fe30db1c118f32c37
+          cp donor/LICENSE "$ev/reference.LICENSE"; git -C donor rev-parse HEAD > "$ev/reference.commit"
+          { go version; node --version; go env GOOS GOARCH; } | tee "$ev/venue.txt"
+          mkdir build; cp "$src/motif.go" "$src/native_input.go" "$src/wasm_input.go" build/
+          node "$src/generate.mjs" "$PWD/donor" "$ev" "$PWD/build" | tee "$ev/reference.log"
+          cd build
+          suffix=""; if [ "$RUNNER_OS" = Windows ]; then suffix=.exe; fi
+          go build -trimpath -o "$ev/motif$suffix" motif.go native_input.go
+          wc -c "$ev/motif$suffix" > "$ev/binary-size.txt"
+          "$ev/motif$suffix" < "$ev/input.json" > "$ev/native.json"
+          node "$src/compare.mjs" "$ev" native | tee "$ev/native.log"
+          rm "$ev/motif$suffix"
+          if [ "$RUNNER_OS" = Linux ]; then
+            GOOS=js GOARCH=wasm go build -trimpath -o "$ev/motif.wasm" motif.go wasm_input.go
+            cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" "$ev/"
+            wc -c "$ev/motif.wasm" >> "$ev/binary-size.txt"
+            cp "$src/browser.mjs" .
+            npm init -y >/dev/null
+            npm install --ignore-scripts --save-exact playwright@1.58.2
+            cp package-lock.json "$ev/"
+            npx playwright install --with-deps chromium
+            node browser.mjs "$ev"
+            node "$src/compare.mjs" "$ev" wasm | tee "$ev/wasm.log"
+            rm "$ev/motif.wasm"
+          fi
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: r11-motif-${{ matrix.os }}
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 7
