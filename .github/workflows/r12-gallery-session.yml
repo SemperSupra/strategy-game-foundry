@@ -1,0 +1,71 @@
+name: R12 common gallery session native and browser parity
+on:
+  pull_request:
+    paths: ['rdte/gallery-session/**','.github/workflows/r12-gallery-session.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  session:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 18
+    env:
+      GOTOOLCHAIN: go1.25.0
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
+        with:
+          go-version: '1.25.0'
+          cache: false
+      - shell: bash
+        run: |
+          set -euo pipefail
+          src="$PWD/rdte/gallery-session"; ev="$RUNNER_TEMP/evidence"; mkdir -p "$ev"
+          test "$(git hash-object rdte/emblem-native/emblem.go)" = 610d8840f544d9b24e97b8b22c0aece66990d0cc
+          test "$(git hash-object rdte/product-smoke/core.go)" = a7872abebdf529b427d0c2c8c0c46650405b6237
+          mkdir "$RUNNER_TEMP/probe"; cd "$RUNNER_TEMP/probe"
+          git init -q donor; git -C donor fetch --depth=1 https://github.com/SemperSupra/EvoForge.git 02d587a0d684fb59af5d097ca6b81dfd5c87bf0a; git -C donor checkout --detach FETCH_HEAD
+          test "$(git -C donor rev-parse HEAD)" = 02d587a0d684fb59af5d097ca6b81dfd5c87bf0a
+          cp donor/LICENSE "$ev/reference.LICENSE"; git -C donor rev-parse HEAD > "$ev/reference.commit"
+          { go version; node --version; go env GOOS GOARCH; } > "$ev/venue.txt"
+          mkdir -p build/motif
+          python3 "$src/compose.py" "$GITHUB_WORKSPACE" "$PWD/build"
+          node "$GITHUB_WORKSPACE/rdte/motif-native/generate.mjs" "$PWD/donor" "$PWD/motif-oracle" "$PWD/build/motif" | tee "$ev/catalog.log"
+          cp "$src/reference.ts" .
+          npm init -y >/dev/null
+          npm install --ignore-scripts --save-exact esbuild@0.21.5
+          npx esbuild reference.ts --bundle --platform=node --format=esm --outfile=reference.mjs
+          node reference.mjs "$ev" | tee "$ev/reference.log"
+          cd build; cp "$src/session.go" "$src/cli.go" "$src/native_input.go" "$src/wasm_input.go" .
+          go mod init example.invalid/gallery
+          suffix=""; if [ "$RUNNER_OS" = Windows ]; then suffix=.exe; fi
+          go build -trimpath -o "$ev/gallery$suffix" session.go ga.go cli.go native_input.go
+          "$ev/gallery$suffix" < "$ev/input.json" > "$ev/native.json"
+          node "$src/compare.mjs" "$ev" native | tee "$ev/native.log"
+          wc -c "$ev/gallery$suffix" > "$ev/size.txt"
+          rm "$ev/gallery$suffix"
+          if [ "$RUNNER_OS" = Linux ]; then
+            GOOS=js GOARCH=wasm go build -trimpath -o "$ev/gallery.wasm" session.go ga.go cli.go wasm_input.go
+            cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" "$ev/"
+            wc -c "$ev/gallery.wasm" >> "$ev/size.txt"
+            cp "$src/browser.mjs" ../; cd ..
+            npm install --ignore-scripts --save-exact playwright@1.58.2
+            npx playwright install --with-deps chromium
+            node browser.mjs "$ev"
+            node "$src/compare.mjs" "$ev" wasm | tee "$ev/wasm.log"
+            rm "$ev/gallery.wasm"
+          fi
+          cp "$RUNNER_TEMP/probe/package-lock.json" "$ev/"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: r12-gallery-${{ matrix.os }}
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 7
