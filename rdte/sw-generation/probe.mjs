@@ -18,6 +18,7 @@ for(const release of ['a','b']){
 files.set('bootstrap.html',Buffer.from('<!doctype html><title>Generic bootstrap</title><p>Generic deployment experiment</p>'));
 const worker=`
 import {resolve} from './core.mjs';
+const WORKER_REVISION='r10', STORAGE_SCHEMA=1;
 const manifests=${JSON.stringify(manifests)},routes=${JSON.stringify(routes)},types=${JSON.stringify(types)};
 const admitted=['a','b'];
 const db=()=>new Promise((ok,no)=>{const r=indexedDB.open('sw-generation-r10',1);r.onupgradeneeded=()=>{r.result.createObjectStore('active');r.result.createObjectStore('pins')};r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
@@ -32,9 +33,9 @@ const key=a=>new URL(a.url,self.registration.scope);
 const read=async(g,id)=>{const a=forGen(g).artifacts.find(x=>x.id===id);if(!a)throw Error('not admitted '+id);if(!(await caches.has(g.cache)))throw Error('missing generation');return verified(a,await (await caches.open(g.cache)).match(key(a)))};
 const validate=async g=>{for(const a of forGen(g).artifacts)await read(g,a.id)};
 const stage=async(release,profile,host)=>{const selected=plan(release,profile,host),g={release,profile,host,cache:'r10-stage-'+crypto.randomUUID()},c=await caches.open(g.cache);try{for(const a of selected.artifacts){const b=await verified(a,await fetch(key(a),{cache:'no-store',redirect:'error'}));await c.put(key(a),new Response(b))}await validate(g);return g}catch(e){await caches.delete(g.cache);throw e}};
-self.addEventListener('install',e=>e.waitUntil(self.skipWaiting()));
+self.addEventListener('install',e=>e.waitUntil(STORAGE_SCHEMA===1?self.skipWaiting():Promise.reject(Error('incompatible storage schema'))));
 self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));
-self.addEventListener('message',e=>{e.waitUntil((async()=>{try{const m=e.data;let value;if(m.op==='stage')value=await stage(m.release,m.profile,m.host);else if(m.op==='activate'){await validate(m.next);value=await cas(m.expected,m.next)}else if(m.op==='active')value=await active();else throw Error('unknown op');e.ports[0].postMessage({ok:true,value})}catch(x){e.ports[0].postMessage({ok:false,reason:x.message})}})())});
+self.addEventListener('message',e=>{e.waitUntil((async()=>{try{const m=e.data;let value;if(m.op==='version')value={revision:WORKER_REVISION,schema:STORAGE_SCHEMA};else if(m.op==='stage')value=await stage(m.release,m.profile,m.host);else if(m.op==='activate'){await validate(m.next);value=await cas(m.expected,m.next)}else if(m.op==='active')value=await active();else throw Error('unknown op');e.ports[0].postMessage({ok:true,value})}catch(x){e.ports[0].postMessage({ok:false,reason:x.message})}})())});
 self.addEventListener('fetch',e=>{const u=new URL(e.request.url);if(u.origin!==self.location.origin||!u.pathname.startsWith('/view/'))return;
  e.respondWith((async()=>{try{if(e.request.method!=='GET'||u.search)throw Error('unsupported request');const id=Object.keys(routes).find(k=>routes[k]===u.pathname.slice(6));if(!id)throw Error('not admitted path');const g=e.request.mode==='navigate'&&id==='index'?await pin(e.resultingClientId):await get('pins',e.clientId);const b=await read(g,id);return new Response(b,{headers:{'Content-Type':types[id],'Cache-Control':'no-store'}})}catch(x){return new Response('refused: '+x.message,{status:503,headers:{'Cache-Control':'no-store','Content-Type':'text/plain'}})}})())});
 `;
@@ -44,7 +45,7 @@ const server=createServer((req,res)=>{const u=new URL(req.url,'http://127.0.0.1'
 await new Promise(r=>server.listen(0,'127.0.0.1',r));const url='http://127.0.0.1:'+server.address().port+'/';
 const browser=await chromium.launch({headless:true});const context=await browser.newContext({serviceWorkers:'allow'});const results={};
 try{
- const ctl=await context.newPage();await ctl.goto(url+'bootstrap.html');await ctl.evaluate(async()=>{await navigator.serviceWorker.register('./sw.mjs',{type:'module'});await navigator.serviceWorker.ready});await ctl.waitForFunction(()=>!!navigator.serviceWorker.controller);
+ const ctl=await context.newPage();await ctl.goto(url+'bootstrap.html');await ctl.evaluate(async()=>{await navigator.serviceWorker.register('./sw.mjs',{type:'module',updateViaCache:'none'});await navigator.serviceWorker.ready});await ctl.waitForFunction(()=>!!navigator.serviceWorker.controller);
  const rpc=async(page,m)=>page.evaluate(async m=>{const host=['dom'];if(document.createElement('canvas').getContext('2d'))host.push('canvas');const channel=new MessageChannel();return new Promise(ok=>{channel.port1.onmessage=e=>{channel.port1.close();ok(e.data)};navigator.serviceWorker.controller.postMessage({...m,host},[channel.port2])})},m);
  const ok=async m=>{const r=await rpc(ctl,m);assert.equal(r.ok,true,JSON.stringify(r));return r.value};
  const refused=async(m,reason)=>{const r=await rpc(ctl,m);assert.equal(r.ok,false);assert.match(r.reason,reason)};
@@ -69,6 +70,33 @@ try{
  assert.equal(await ok({op:'activate',expected:winner,next:a}),true);
  await context.setOffline(true);const rollback=await open('a');assert.deepEqual(await read(rollback,'rich'),{status:200,text:'a:rich'});assert.equal((await read(fresh,'base')).status,503);
  results.explicitRollback=true;results.noViewOriginRequests=requests.filter(x=>x.startsWith('view/')).length===0;assert.equal(results.noViewOriginRequests,true);
- console.log(JSON.stringify({scope:'actual service worker navigation and immutable generation pin; not SW script upgrade or CAPE trust',...results}));
- await mkdir(process.env.EVIDENCE,{recursive:true});await writeFile(join(process.env.EVIDENCE,'receipt.json'),JSON.stringify({results,requests,browser:browser.version(),scope:'public synthetic fixture only; separate browser-worker update, GC, trust and crash gates'},null,2));
+ // Actual browser-managed SW script updates: existing same-schema pins and active pointer must survive.
+ await context.setOffline(false);
+ const version=async(page)=>{const r=await rpc(page,{op:'version'});assert.equal(r.ok,true);return r.value};
+ const waitRevision=async(page,want)=>{for(let i=0;i<80;i++){try{const v=await version(page);if(v.revision===want)return v}catch{}await new Promise(r=>setTimeout(r,100))}throw Error('worker revision deadline '+want)};
+ const updateWorker=async(revision,schema,expectedState)=>{
+  files.set('sw.mjs',Buffer.from(worker.replace("WORKER_REVISION='r10'","WORKER_REVISION='"+revision+"'").replace('STORAGE_SCHEMA=1','STORAGE_SCHEMA='+schema)));
+  const before=requests.filter(x=>x==='sw.mjs').length;
+  const receipt=await ctl.evaluate(async expectedState=>{
+   const reg=await navigator.serviceWorker.getRegistration();const states=[];
+   const observed=new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>reject(Error('worker update state deadline '+states.join(','))),15000);
+    reg.addEventListener('updatefound',()=>{const w=reg.installing;if(!w)return;const note=()=>{states.push(w.state);if(w.state===expectedState){clearTimeout(timer);resolve(states)}};w.addEventListener('statechange',note);note()},{once:true});
+   });
+   await reg.update().catch(()=>{});
+   return observed;
+  },expectedState);
+  assert.ok(requests.filter(x=>x==='sw.mjs').length>before,'script update not fetched');return receipt;
+ };
+ assert.deepEqual(await version(ctl),{revision:'r10',schema:1});
+ const failed=await updateWorker('incompatible',2,'redundant');assert.deepEqual(await version(ctl),{revision:'r10',schema:1});assert.deepEqual(await ok({op:'active'}),a);
+ assert.deepEqual(await read(old,'rich'),{status:200,text:'a:rich'});results.incompatibleWorkerRefused=true;
+ const upgraded=await updateWorker('r11',1,'activated');assert.deepEqual(await waitRevision(ctl,'r11'),{revision:'r11',schema:1});await waitRevision(old,'r11');
+ assert.deepEqual(await ok({op:'active'}),a);assert.deepEqual(await read(old,'rich'),{status:200,text:'a:rich'});assert.equal((await read(fresh,'base')).status,503);results.compatibleWorkerUpgradePreservesPins=true;
+ await context.setOffline(true);const afterUpgrade=await open('a');assert.deepEqual(await read(afterUpgrade,'rich'),{status:200,text:'a:rich'});results.offlineAfterWorkerUpgrade=true;
+ await context.setOffline(false);
+ const downgraded=await updateWorker('r10',1,'activated');await waitRevision(ctl,'r10');await waitRevision(afterUpgrade,'r10');assert.deepEqual(await ok({op:'active'}),a);assert.deepEqual(await read(afterUpgrade,'rich'),{status:200,text:'a:rich'});results.explicitWorkerScriptRollback=true;
+ results.noViewOriginRequests=requests.filter(x=>x.startsWith('view/')).length===0;assert.equal(results.noViewOriginRequests,true);
+ console.log(JSON.stringify({scope:'actual service worker navigation, immutable generation pin and compatible script upgrade/rollback; not CAPE trust',...results,workerStates:{failed,upgraded,downgraded}}));
+ await mkdir(process.env.EVIDENCE,{recursive:true});await writeFile(join(process.env.EVIDENCE,'receipt.json'),JSON.stringify({results,requests,browser:browser.version(),scope:'public synthetic fixture only; same-schema worker updates qualified, GC/migration/trust/crash gates separate'},null,2));
 }finally{await context.close();await browser.close();await new Promise(r=>server.close(r))}
