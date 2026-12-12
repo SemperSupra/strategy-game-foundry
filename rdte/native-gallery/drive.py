@@ -19,9 +19,22 @@ def wait(fn,p):
 def event(k,name,p):
  before=len(rows());tap(k);return next(r for r in wait(lambda a:any(r['event']==name for r in a[before:]),p)[before:] if r['event']==name)
 def start():
+ # Never let the previous process's ready receipt satisfy a fresh launch.
+ (root/'journal.jsonl').unlink(missing_ok=True)
  p=subprocess.Popen([binary,str(root)],cwd=root)
- wait(lambda a:any(r['event']=='ready' for r in a),p)
- wid=subprocess.check_output(['xdotool','search','--name','Native Emblem Gallery'],text=True).splitlines()[0];x('windowfocus','--sync',wid);return p
+ try:
+  wait(lambda a:any(r['event']=='ready' for r in a),p)
+  end=time.monotonic()+10
+  while time.monotonic()<end:
+   q=subprocess.run(['xdotool','search','--onlyvisible','--name','Native Emblem Gallery'],text=True,capture_output=True)
+   if q.returncode==0 and q.stdout.strip():
+    wid=q.stdout.splitlines()[0];x('windowfocus','--sync',wid);return p
+   if p.poll() is not None:raise AssertionError(('early window exit',p.returncode))
+   time.sleep(.08)
+  raise AssertionError('window mapping deadline')
+ except:
+  if p.poll() is None:p.terminate();p.wait(timeout=5)
+  raise
 captures=[];p=start()
 try:
  initial=rows()[0];assert initial['session']['selected']==0
