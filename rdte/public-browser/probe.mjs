@@ -15,9 +15,9 @@ files.set('app.mjs',Buffer.from(
 'const manifest='+JSON.stringify(manifest)+';\n'+
 'const policy={admittedRelease:"synthetic-browser-r2",admittedProfiles:new URLSearchParams(location.search).has("minimum")?["minimum"]:["minimum","enhanced"]};\n'+
 'try {const caps=["dom"];if(document.createElement("canvas").getContext("2d"))caps.push("canvas");const plan=resolve(manifest,{job:"preview",host:caps,...policy});for(const a of plan.artifacts){const response=await fetch(a.url);if(!response.ok)throw Error("missing "+a.id);const bytes=await response.arrayBuffer();const actual=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),x=>x.toString(16).padStart(2,"0")).join("");if(actual!==a.sha256||bytes.byteLength!==a.size)throw Error("identity "+a.id);}document.querySelector("#result").textContent=plan.profile;window.probe={status:"verified",profile:plan.profile,capabilities:caps,artifacts:plan.artifacts.map(x=>x.id)};if("serviceWorker" in navigator){await navigator.serviceWorker.register("./sw.js?profile="+plan.profile);await navigator.serviceWorker.ready;}}catch(e){window.probe={status:"refused",reason:e.message};document.querySelector("#result").textContent="Refused";}\n'));
-files.set('sw.js',Buffer.from('const profile=new URL(self.location.href).searchParams.get("profile");if(!["minimum","enhanced"].includes(profile))throw Error("unknown profile");const cache="synthetic-r2-"+profile;const paths=[profile==="minimum"?"./?minimum=1":"./","core.mjs","app.mjs","base.txt"];if(profile==="enhanced")paths.push("rich.txt");const urls=paths.map(x=>new URL(x,self.registration.scope).href);self.addEventListener("install",e=>e.waitUntil(caches.open(cache).then(c=>c.addAll(urls))));self.addEventListener("activate",e=>e.waitUntil(self.clients.claim()));self.addEventListener("fetch",e=>{if(e.request.method==="GET"&&urls.includes(e.request.url))e.respondWith(caches.open(cache).then(c=>c.match(e.request)).then(r=>r||fetch(e.request)));});'));
+files.set('sw.js',Buffer.from('const profile=new URL(self.location.href).searchParams.get("profile");if(!["minimum","enhanced"].includes(profile))throw Error("unknown profile");const cache="synthetic-r2-"+profile;const paths=[profile==="minimum"?"./?minimum=1":"./","core.mjs","app.mjs","base.txt"];if(profile==="enhanced")paths.push("rich.txt");const urls=paths.map(x=>new URL(x,self.registration.scope).href);self.addEventListener("install",e=>e.waitUntil(caches.open(cache).then(c=>c.addAll(urls))));self.addEventListener("activate",e=>e.waitUntil(self.clients.claim()));self.addEventListener("fetch",e=>{if(e.request.method==="GET"&&urls.includes(e.request.url))e.respondWith(caches.open(cache).then(c=>c.match(e.request)).then(r=>r||new Response("admitted cache entry missing",{status:503,headers:{"Cache-Control":"no-store"}})));});'));
 let tamper=false;const requests=[];
-const server=createServer((req,res)=>{const u=new URL(req.url,'http://127.0.0.1');const name=u.pathname.slice(1)||'index.html';requests.push(name);if(!files.has(name)){res.writeHead(404).end();return;}const body=tamper&&name==='base.txt'?Buffer.from('bad'):files.get(name);res.setHeader('content-type',name.endsWith('.mjs')||name.endsWith('.js')?'text/javascript':name.endsWith('.html')?'text/html':'text/plain');res.end(body);});
+const server=createServer((req,res)=>{const u=new URL(req.url,'http://127.0.0.1');const name=u.pathname.slice(1)||'index.html';requests.push(name);if(!files.has(name)){res.writeHead(404).end();return;}const body=tamper&&name==='base.txt'?Buffer.from('bad'):files.get(name);res.setHeader('cache-control','no-store');res.setHeader('content-type',name.endsWith('.mjs')||name.endsWith('.js')?'text/javascript':name.endsWith('.html')?'text/html':'text/plain');res.end(body);});
 await new Promise(r=>server.listen(0,'127.0.0.1',r));const url='http://127.0.0.1:'+server.address().port+'/';
 const browser=await chromium.launch({headless:true});const results=[];
 try{
@@ -35,8 +35,27 @@ try{
     assert.equal(cached.includes('/rich.txt'),!minimum);
     assert.equal(requests.includes('rich.txt'),!minimum);
     const requested=[...requests];
+    console.log(JSON.stringify({profile:before.profile,stage:'clean-offline'}));
     await c.setOffline(true);await p.reload();await p.waitForFunction(()=>window.probe?.status==='verified');assert.deepEqual(await p.evaluate(()=>window.probe),before);
-    results.push({viewport:[width,height],dpr,observed:before,layout,offlineRoot:'PASS',cached,requested,optionalExcluded:minimum&&!requested.includes('rich.txt')});await c.close();
+    // Negative controls against the actual admitted cache, not a network mock.
+    console.log(JSON.stringify({profile:before.profile,stage:'offline-corrupt'}));
+    await p.evaluate(async(profile)=>{const cache=await caches.open('synthetic-r2-'+profile);await cache.put(new URL('base.txt',location.href),new Response('corrupt'));},before.profile);
+    await p.reload();await p.waitForFunction(()=>window.probe?.status==='refused');
+    assert.match((await p.evaluate(()=>window.probe)).reason,/identity base/);
+    const corrupt='REFUSED';
+    console.log(JSON.stringify({profile:before.profile,stage:'offline-missing'}));
+    const removed=await p.evaluate(async(profile)=>{const cache=await caches.open('synthetic-r2-'+profile);return cache.delete(new URL('base.txt',location.href));},before.profile);
+    assert.equal(removed,true);
+    const absent=await p.evaluate(async profile=>!(await (await caches.open('synthetic-r2-'+profile)).match(new URL('base.txt',location.href))),before.profile);
+    assert.equal(absent,true);
+    const requestCount=requests.length;
+    await p.reload();await p.waitForFunction(()=>['verified','refused'].includes(window.probe?.status));
+    assert.equal(requests.length,requestCount,'admitted cache miss must not fetch from origin');
+    const missing=await p.evaluate(()=>window.probe);
+    assert.equal(missing.status,'refused',JSON.stringify(missing));
+    assert.match(missing.reason,/missing base/);
+    console.log(JSON.stringify({profile:before.profile,stage:'offline-missing',...missing}));
+    results.push({viewport:[width,height],dpr,observed:before,layout,offlineRoot:'PASS',cached,requested,optionalExcluded:minimum&&!requested.includes('rich.txt'),offlineCorrupt:corrupt,offlineMissing:'REFUSED',missingReason:missing.reason});await c.close();
   }
   tamper=true;const c=await browser.newContext({serviceWorkers:'block'});const p=await c.newPage();await p.goto(url);await p.waitForFunction(()=>window.probe?.status==='refused');assert.match((await p.evaluate(()=>window.probe)).reason,/identity base/);await c.close();results.push({tamper:'REFUSED'});
   await mkdir(process.env.EVIDENCE,{recursive:true});await writeFile(join(process.env.EVIDENCE,'receipt.json'),JSON.stringify({browser:browser.version(),results,scope:'public synthetic browser delivery only; no product qualification'},null,2));console.log(JSON.stringify(results));
