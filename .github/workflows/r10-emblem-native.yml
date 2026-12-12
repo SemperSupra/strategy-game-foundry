@@ -1,0 +1,60 @@
+name: R10 compiled emblem cross-platform exact raster
+on:
+  pull_request:
+    paths: ['rdte/emblem-native/**','.github/workflows/r10-emblem-native.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compiled:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 18
+    env:
+      GOTOOLCHAIN: go1.25.0
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - shell: bash
+        run: |
+          set -euo pipefail
+          src="$PWD/rdte/emblem-native"; ev="$RUNNER_TEMP/evidence"; mkdir -p "$ev"
+          mkdir "$RUNNER_TEMP/probe"; cd "$RUNNER_TEMP/probe"
+          git init -q donor
+          git -C donor fetch --depth=1 https://github.com/SemperSupra/EvoForge.git 02d587a0d684fb59af5d097ca6b81dfd5c87bf0a
+          git -C donor checkout --detach FETCH_HEAD
+          test "$(git -C donor rev-parse HEAD)" = 02d587a0d684fb59af5d097ca6b81dfd5c87bf0a
+          test "$(git -C donor hash-object src/engines/mosaic/emblems.mjs)" = db472fa6dd1d1308e520052495950f511e6ec5ab
+          cp donor/LICENSE "$ev/reference.LICENSE"
+          git -C donor rev-parse HEAD > "$ev/reference.commit"
+          { go version; node --version; go env GOOS GOARCH; } | tee "$ev/venue.txt"
+          node "$src/reference.mjs" "$PWD/donor" "$ev" | tee "$ev/reference.log"
+          suffix=""; if [ "$RUNNER_OS" = Windows ]; then suffix=.exe; fi
+          go build -trimpath -o "$ev/emblem$suffix" "$src/emblem.go" "$src/native_input.go"
+          wc -c "$ev/emblem$suffix" > "$ev/binary-size.txt"
+          "$ev/emblem$suffix" < "$ev/input.json" > "$ev/native.json"
+          node "$src/compare.mjs" "$ev" | tee "$ev/native.log"
+          rm "$ev/emblem$suffix"
+          if [ "$RUNNER_OS" = Linux ]; then
+            GOOS=js GOARCH=wasm go build -trimpath -o "$ev/emblem.wasm" "$src/emblem.go" "$src/wasm_input.go"
+            cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" "$ev/"
+            wc -c "$ev/emblem.wasm" >> "$ev/binary-size.txt"
+            cp "$src/browser.mjs" .
+            npm init -y >/dev/null
+            npm install --ignore-scripts --save-exact playwright@1.58.2
+            cp package-lock.json "$ev/"
+            npx playwright install --with-deps chromium
+            node browser.mjs "$ev" | tee "$ev/wasm.log"
+            rm "$ev/emblem.wasm"
+          fi
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: r10-emblem-${{ matrix.os }}
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 7
