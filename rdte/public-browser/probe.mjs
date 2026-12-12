@@ -36,7 +36,17 @@ try{
     assert.equal(requests.includes('rich.txt'),!minimum);
     const requested=[...requests];
     await c.setOffline(true);await p.reload();await p.waitForFunction(()=>window.probe?.status==='verified');assert.deepEqual(await p.evaluate(()=>window.probe),before);
-    results.push({viewport:[width,height],dpr,observed:before,layout,offlineRoot:'PASS',cached,requested,optionalExcluded:minimum&&!requested.includes('rich.txt')});await c.close();
+    // Negative controls against the actual admitted cache, not a network mock.
+    await p.evaluate(async(profile)=>{const cache=await caches.open('synthetic-r2-'+profile);await cache.put(new URL('base.txt',location.href),new Response('corrupt'));},before.profile);
+    await p.reload();await p.waitForFunction(()=>window.probe?.status==='refused');
+    assert.match((await p.evaluate(()=>window.probe)).reason,/identity base/);
+    const corrupt='REFUSED';
+    const removed=await p.evaluate(async(profile)=>{const cache=await caches.open('synthetic-r2-'+profile);return cache.delete(new URL('base.txt',location.href));},before.profile);
+    assert.equal(removed,true);
+    await p.reload();await p.waitForFunction(()=>window.probe?.status==='refused');
+    const missing=await p.evaluate(()=>window.probe);
+    assert.equal(missing.status,'refused');
+    results.push({viewport:[width,height],dpr,observed:before,layout,offlineRoot:'PASS',cached,requested,optionalExcluded:minimum&&!requested.includes('rich.txt'),offlineCorrupt:corrupt,offlineMissing:'REFUSED',missingReason:missing.reason});await c.close();
   }
   tamper=true;const c=await browser.newContext({serviceWorkers:'block'});const p=await c.newPage();await p.goto(url);await p.waitForFunction(()=>window.probe?.status==='refused');assert.match((await p.evaluate(()=>window.probe)).reason,/identity base/);await c.close();results.push({tamper:'REFUSED'});
   await mkdir(process.env.EVIDENCE,{recursive:true});await writeFile(join(process.env.EVIDENCE,'receipt.json'),JSON.stringify({browser:browser.version(),results,scope:'public synthetic browser delivery only; no product qualification'},null,2));console.log(JSON.stringify(results));
