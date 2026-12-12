@@ -40,9 +40,26 @@ jobs:
           cp "$src/duel.go" .
           sha256sum flight.go steer.go duel.go > "$ev/source.sha256"
           { go version; node --version; } > "$ev/venue.txt"
+          # Same complete reference fixture; baseline is an explicit negative control.
           go build -trimpath -o "$RUNNER_TEMP/duel" flight.go steer.go duel.go
           "$RUNNER_TEMP/duel" < "$ev/input.json" > "$ev/native.json"
+          set +e
+          node "$src/compare.mjs" "$ev" > "$ev/baseline.log"
+          baseline=$?
+          set -e
+          cat "$ev/baseline.log"
+          test "$baseline" -ne 0
+          node --input-type=module -e 'import fs from "node:fs";import assert from "node:assert/strict";const r=JSON.parse(fs.readFileSync(process.argv[1]));assert.equal(r.mismatches,2);assert.equal(r.groups.steeringDirection,2);assert.equal(r.matchedChecksums,5332)' "$ev/diagnostic.json"
+          mv "$ev/diagnostic.json" "$ev/baseline-diagnostic.json"
+          mv "$ev/native.json" "$ev/baseline-native.json"
+          python3 "$src/compose.py" "$GITHUB_WORKSPACE/rdte/native-flight/flight.go" principal
+          sha256sum flight.go steer.go duel.go > "$ev/candidate-source.sha256"
+          go build -trimpath -o "$RUNNER_TEMP/duel-principal" flight.go steer.go duel.go
+          "$RUNNER_TEMP/duel-principal" < "$ev/input.json" > "$ev/native.json"
           node "$src/compare.mjs" "$ev" | tee "$ev/compare.log"
+          # Targeted exact sign checks against JS, including arbitrarily small nonzero headings.
+          cp "$src/heading_test.go" .
+          go test -v flight.go steer.go heading_test.go | tee "$ev/heading.log"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
