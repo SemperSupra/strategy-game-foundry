@@ -10,7 +10,7 @@ fn rect(cmd:&mut Commands,x:f32,y:f32,w:f32,h:f32,color:Color,z:f32,cell:&Cell){
 fn setup(mut cmd:Commands,p:Res<Probe>,mut meshes:ResMut<Assets<Mesh>>,mut mats:ResMut<Assets<StandardMaterial>>){
  let c=&p.cell;let n=c.n as f32;let w=c.width as f32;let h=c.height as f32;let k=w.min(h)/(n*2.7);
  if p.mode=="3d"{
-  cmd.spawn((Camera3d::default(),Projection::Orthographic(OrthographicProjection{scaling_mode:bevy::camera::ScalingMode::FixedVertical{viewport_height:n*1.7},..OrthographicProjection::default_3d()}),Transform::from_xyz(n*1.6,n*1.5,n*1.6).looking_at(Vec3::new(n/2.,0.,n/2.),Vec3::Y),Msaa::Off));
+  cmd.spawn((Camera3d::default(),bevy::core_pipeline::tonemapping::Tonemapping::None,Projection::Orthographic(OrthographicProjection{scaling_mode:bevy::camera::ScalingMode::FixedVertical{viewport_height:n*1.7},..OrthographicProjection::default_3d()}),Transform::from_xyz(n*1.6,n*1.5,n*1.6).looking_at(Vec3::new(n/2.,0.,n/2.),Vec3::Y),Msaa::Off));
   let mesh=meshes.add(Cuboid::new(0.85,1.,0.85));
   for t in &c.tiles{let mat=mats.add(StandardMaterial{base_color:Color::srgb_u8(t.rgb[0],t.rgb[1],t.rgb[2]),unlit:true,..default()});cmd.spawn((Mesh3d(mesh.clone()),MeshMaterial3d(mat),Transform::from_xyz(t.x,t.h*0.15,t.z).with_scale(Vec3::new(1.,t.h*0.3,1.))));}
  }else{
