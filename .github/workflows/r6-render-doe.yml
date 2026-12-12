@@ -1,0 +1,110 @@
+name: R6 public render and language DOE
+on:
+  pull_request:
+    paths:
+      - 'rdte/render-doe/**'
+      - '.github/workflows/r6-render-doe.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  language:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/evidence"
+          { go version; rustc --version; g++ --version; node --version; lscpu; } > "$RUNNER_TEMP/evidence/venue.txt"
+          python3 rdte/render-doe/kernel.py "$RUNNER_TEMP/evidence" | tee "$RUNNER_TEMP/evidence/kernel.log"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: language-evidence
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 7
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        framework: [ebiten, raylib]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GOTOOLCHAIN: go1.25.0
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Native render screen
+        run: |
+          set -euo pipefail
+          src="$PWD/rdte/render-doe"
+          ev="$RUNNER_TEMP/evidence"; mkdir -p "$ev"
+          python3 "$src/fixture.py" "$ev"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth mesa-utils libgl1-mesa-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev libxkbcommon-dev libwayland-dev libxxf86vm-dev libasound2-dev python3-pil
+          { go version; uname -a; lscpu; xvfb-run -a glxinfo -B; } > "$ev/venue.txt"
+          mkdir "$RUNNER_TEMP/native"; cd "$RUNNER_TEMP/native"
+          cp "$src/${{ matrix.framework }}.go" main.go
+          go mod init example.invalid/renderprobe
+          if [ "${{ matrix.framework }}" = ebiten ]; then
+            go get github.com/hajimehoshi/ebiten/v2@v2.10.7
+            modes="2d 25d"
+          else
+            go get github.com/gen2brain/raylib-go/raylib@v0.55.1
+            modes="2d 25d 3d"
+          fi
+          go mod tidy
+          cp go.mod go.sum "$ev/"
+          /usr/bin/time -v go build -trimpath -o probe . 2> "$ev/build.txt"
+          stat -c '%s' probe > "$ev/binary-size.txt"
+          go version -m probe > "$ev/binary-modules.txt"
+          for idx in 0 4; do
+            for mode in $modes; do
+              for rep in 0 1; do
+                img="$mode-$idx-$rep.png"
+                timeout 45s xvfb-run -a ./probe "$ev/fixture.json" "$idx" "$mode" "$img" | tee -a "$ev/render.log"
+                mv "$img" "$ev/"
+                /usr/bin/python3 "$src/visual-check.py" "$ev/$img" | tee -a "$ev/visual.jsonl"
+              done
+            done
+          done
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: native-${{ matrix.framework }}-evidence
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 7
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          src="$PWD/rdte/render-doe"
+          ev="$RUNNER_TEMP/evidence"; mkdir -p "$ev"
+          python3 "$src/fixture.py" "$ev"
+          mkdir "$RUNNER_TEMP/browser"; cd "$RUNNER_TEMP/browser"
+          cp "$src/browser.mjs" .
+          npm init -y >/dev/null
+          npm install --ignore-scripts --save-exact playwright@1.58.2 three@0.187.0 babylonjs@9.39.0
+          cp package-lock.json "$ev/"
+          npx playwright install --with-deps chromium
+          sudo apt-get install -y --no-install-recommends python3-pil
+          { node --version; uname -a; lscpu; } > "$ev/venue.txt"
+          node browser.mjs "$ev/fixture.json" "$ev" | tee "$ev/browser.log"
+          for png in "$ev/"*.png; do /usr/bin/python3 "$src/visual-check.py" "$png" | tee -a "$ev/visual.jsonl"; done
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: browser-render-evidence
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 7
