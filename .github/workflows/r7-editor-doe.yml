@@ -1,0 +1,64 @@
+name: R7 public editor and volumetric viewer DOE
+on:
+  pull_request:
+    paths: ['rdte/editor-doe/**','.github/workflows/r7-editor-doe.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-vtk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          ev="$RUNNER_TEMP/evidence"; mkdir -p "$ev"
+          python3 rdte/editor-doe/fixture.py "$ev" | tee "$ev/fixture.log"
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install 'vtk==9.4.2' 'numpy==2.2.6' 'pillow==11.3.0'
+          "$RUNNER_TEMP/venv/bin/pip" freeze > "$ev/requirements.txt"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth libgl1 mesa-utils
+          xvfb-run -a glxinfo -B > "$ev/venue.txt"
+          xvfb-run -a "$RUNNER_TEMP/venv/bin/python" rdte/editor-doe/native-vtk.py "$ev" | tee "$ev/vtk.log"
+          "$RUNNER_TEMP/venv/bin/python" rdte/editor-doe/visual.py "$ev/vtk-surface.png" | tee "$ev/visual.log"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: r7-native-volume
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 7
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          src="$PWD/rdte/editor-doe"; ev="$RUNNER_TEMP/evidence"; mkdir -p "$ev"
+          python3 "$src/fixture.py" "$ev" | tee "$ev/fixture.log"
+          mkdir "$RUNNER_TEMP/browser"; cd "$RUNNER_TEMP/browser"; cp "$src/browser.mjs" .
+          npm init -y >/dev/null
+          npm install --ignore-scripts --save-exact playwright@1.58.2 three@0.187.0 babylonjs@9.39.0 babylonjs-loaders@9.39.0
+          cp package-lock.json "$ev/"
+          npx playwright install --with-deps chromium
+          sudo apt-get install -y --no-install-recommends python3-pil
+          set +e
+          node browser.mjs "$ev" | tee "$ev/browser.log"
+          code=$?
+          set -e
+          for png in "$ev/"*.png; do /usr/bin/python3 "$src/visual.py" "$png" | tee -a "$ev/visual.log"; done
+          exit "$code"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: r7-browser-editor
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 7
