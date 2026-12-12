@@ -1,0 +1,70 @@
+name: R2 portable public capability probes
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/r2-public-capabilities.yml'
+      - 'rdte/public-capabilities/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cedar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Recover exact public donor and run shared core controls
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/evidence"
+          git clone --no-checkout https://github.com/SemperSupra/oxce-mod-studio.git "$RUNNER_TEMP/donor"
+          git -C "$RUNNER_TEMP/donor" checkout --detach d1f419d23d69f2f0bb703f6928377fa9f0b0fc5b
+          core="$RUNNER_TEMP/donor/rdte/cedar/core.mjs"
+          test "$(git hash-object "$core")" = e8b0173f30a3ba9f68cf866abc2657568b5b8e5e
+          node --version | tee "$RUNNER_TEMP/evidence/node.txt"
+          node --test "$RUNNER_TEMP/donor/rdte/cedar/core.test.mjs" | tee "$RUNNER_TEMP/evidence/donor.log"
+          CEDAR_CORE="$core" node --test rdte/public-capabilities/profile.test.mjs | tee "$RUNNER_TEMP/evidence/consumer.log"
+      - name: Retain evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: cedar-profile-controls
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 7
+  donor-wasm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Compare one real portable donor component, native and WebAssembly
+        run: |
+          set -euo pipefail
+          E="$RUNNER_TEMP/evidence"
+          mkdir -p "$E"
+          git clone --no-checkout https://github.com/lowlevelmetal/OpenSE4.git "$RUNNER_TEMP/donor"
+          git -C "$RUNNER_TEMP/donor" checkout --detach ade8a5d43aebf59f2955054c918272dda4b3737e
+          test "$(git -C "$RUNNER_TEMP/donor" rev-parse HEAD)" = ade8a5d43aebf59f2955054c918272dda4b3737e
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends emscripten
+          em++ --version > "$E/emcc.txt"
+          g++ --version > "$E/gcc.txt"
+          src="$GITHUB_WORKSPACE/rdte/public-capabilities/rng.cpp"
+          g++ -std=c++20 -O2 -I"$RUNNER_TEMP/donor/src" "$src" -o "$RUNNER_TEMP/rng-native"
+          "$RUNNER_TEMP/rng-native" > "$E/native.txt"
+          em++ -std=c++20 -O2 -I"$RUNNER_TEMP/donor/src" "$src" -sENVIRONMENT=node -sSINGLE_FILE=1 -o "$RUNNER_TEMP/rng.cjs"
+          node "$RUNNER_TEMP/rng.cjs" > "$E/wasm.txt"
+          cmp "$E/native.txt" "$E/wasm.txt"
+          test "$(wc -l < "$E/native.txt")" -eq 384
+          sha256sum "$E/native.txt" "$E/wasm.txt" | tee "$E/digests.txt"
+          wc -c "$RUNNER_TEMP/rng.cjs" > "$E/module-size.txt"
+      - name: Retain logs and result vectors, not donor binaries
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: portable-component-results
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 7
