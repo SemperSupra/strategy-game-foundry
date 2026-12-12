@@ -1,0 +1,79 @@
+name: R8 product-derived native and browser portability smoke
+on:
+  pull_request:
+    paths: ['rdte/product-smoke/**','.github/workflows/r8-product-smoke.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  product:
+    strategy:
+      fail-fast: false
+      matrix:
+        workload: [evo, osd]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      GOTOOLCHAIN: go1.25.0
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          src="$PWD/rdte/product-smoke"; shared="$PWD/rdte/render-doe"; ev="$RUNNER_TEMP/evidence"; mkdir -p "$ev"
+          mkdir "$RUNNER_TEMP/probe"; cd "$RUNNER_TEMP/probe"
+          if [ "${{ matrix.workload }}" = evo ]; then
+            repo=https://github.com/SemperSupra/EvoForge.git
+            ref=02d587a0d684fb59af5d097ca6b81dfd5c87bf0a
+          else
+            repo=https://github.com/mark-e-deyoung/open-space-duel.git
+            ref=060c4af0ab07aac95db37b228d2cfbefc5fdb638
+          fi
+          git init -q donor
+          git -C donor fetch --depth=1 "$repo" "$ref"
+          git -C donor checkout --detach FETCH_HEAD
+          test "$(git -C donor rev-parse HEAD)" = "$ref"
+          git -C donor rev-parse HEAD > "$ev/reference.commit"
+          cp donor/LICENSE "$ev/reference.LICENSE"
+          cp "$src/reference-${{ matrix.workload }}.ts" reference.ts
+          cp "$src/browser.mjs" .
+          npm init -y >/dev/null
+          npm install --ignore-scripts --save-exact esbuild@0.21.5 playwright@1.58.2 three@0.187.0
+          cp package-lock.json "$ev/"
+          npx esbuild reference.ts --bundle --platform=node --format=esm --outfile=reference.mjs
+          node reference.mjs "$ev" | tee "$ev/reference.log"
+          go version | tee "$ev/go-version.txt"
+          sha256sum "$src/core.go" "$src/native_input.go" "$src/wasm_input.go" > "$ev/source.sha256"
+          CGO_ENABLED=0 go build -trimpath -o "$ev/core" "$src/core.go" "$src/native_input.go"
+          GOOS=js GOARCH=wasm go build -trimpath -o "$ev/core.wasm" "$src/core.go" "$src/wasm_input.go"
+          cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" "$ev/"
+          stat -c '%n %s' "$ev/core" "$ev/core.wasm" > "$ev/size.txt"
+          "$ev/core" < "$ev/input.json" > "$ev/native.json"
+          node "$src/check.mjs" "$ev" | tee "$ev/native.log"
+          npx playwright install --with-deps chromium
+          node browser.mjs "$ev" | tee "$ev/browser.log"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth mesa-utils libgl1-mesa-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev libxkbcommon-dev libwayland-dev libxxf86vm-dev libasound2-dev python3-pil
+          xvfb-run -a glxinfo -B > "$ev/venue.txt"
+          mkdir "$RUNNER_TEMP/render"; cd "$RUNNER_TEMP/render"
+          cp "$shared/raylib.go" main.go
+          go mod init example.invalid/productrender
+          go get github.com/gen2brain/raylib-go/raylib@v0.55.1
+          go mod tidy
+          cp go.mod go.sum "$ev/"
+          go build -trimpath -o render .
+          for mode in 2d 25d 3d; do
+            img="native-$mode.png"
+            timeout 45s xvfb-run -a ./render "$ev/scene.json" 0 "$mode" "$img" | tee -a "$ev/render.log"
+            mv "$img" "$ev/"
+          done
+          for png in "$ev/"*.png; do /usr/bin/python3 "$shared/visual-check.py" "$png" | tee -a "$ev/visual.jsonl"; done
+          rm "$ev/core" "$ev/core.wasm"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: r8-${{ matrix.workload }}-smoke
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 7
