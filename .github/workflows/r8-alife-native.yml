@@ -1,0 +1,56 @@
+name: R8 ALife same compiled source native and browser differential
+on:
+  pull_request:
+    paths: ['rdte/alife-portability/**','.github/workflows/r8-alife-native.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  alife:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          src="$PWD/rdte/alife-portability"; ev="$RUNNER_TEMP/evidence"; mkdir -p "$ev"
+          mkdir "$RUNNER_TEMP/donor"; cd "$RUNNER_TEMP/donor"; git init -q
+          git fetch --depth=1 https://github.com/SemperSupra/EvoForge.git 080b8d13aea704ec18ac6ad918012c8b5c45ac73
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = 080b8d13aea704ec18ac6ad918012c8b5c45ac73
+          cp LICENSE "$ev/reference.LICENSE"; git rev-parse HEAD > "$ev/reference.commit"
+          node experiments/arena-cpu-reference-r114/generate.mjs
+          node experiments/arena-compiled-wasm-r115/lower.mjs
+          cp cpu-reference-evidence/{compiler-input.json,source.json} "$ev/"
+          node "$src/prepare.mjs" "$PWD/cpu-reference-evidence/site" "$ev" | tee "$ev/fixture.log"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends emscripten libglm-dev
+          { g++ --version; em++ --version; dpkg-query -W emscripten libglm-dev; } > "$ev/toolchains.txt"
+          mkdir -p "$RUNNER_TEMP/include"; cp -a /usr/include/glm "$RUNNER_TEMP/include/glm"
+          sha256sum cpu-reference-evidence/arena.generated.cpp > "$ev/generated-source.sha256"
+          g++ -I"$RUNNER_TEMP/include" cpu-reference-evidence/arena.generated.cpp "$src/native.cpp" -std=c++17 -O3 -ffp-contract=off -fno-fast-math -o "$RUNNER_TEMP/native"
+          em++ -I"$RUNNER_TEMP/include" cpu-reference-evidence/arena.generated.cpp -std=c++17 -O3 -ffp-contract=off -fno-fast-math --no-entry -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=web -sALLOW_MEMORY_GROWTH=0 -sEXPORTED_FUNCTIONS='["_arena_buffer","_arena_size","_arena_control","_arena_dispatch"]' -o "$ev/compiled.js" 2>&1 | tee "$ev/compile.log"
+          sha256sum "$ev/compiled.js" "$ev/compiled.wasm" > "$ev/compiled.sha256"
+          for case in "$ev"/s*-f*-i*; do timeout 90s "$RUNNER_TEMP/native" "$case" | tee -a "$ev/native.log"; done
+          mkdir "$RUNNER_TEMP/browser"; cd "$RUNNER_TEMP/browser"; cp "$src/browser.mjs" .
+          npm init -y >/dev/null
+          npm install --ignore-scripts --save-exact playwright@1.58.2
+          cp package-lock.json "$ev/"
+          npx playwright install --with-deps chromium
+          set +e
+          node browser.mjs "$ev" | tee "$ev/browser.log"
+          code=$?
+          set -e
+          # Original synthetic binary snapshots are reproducible; keep exact digests and compact structured evidence.
+          find "$ev" -name '*.bin' -type f -print0 | sort -z | xargs -0 sha256sum > "$ev/buffer-digests.txt"
+          find "$ev" -name '*.bin' -type f -delete
+          rm "$ev/compiled.js" "$ev/compiled.wasm"
+          exit "$code"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: r8-alife-native-wasm
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 7
