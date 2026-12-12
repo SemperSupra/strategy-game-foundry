@@ -1,0 +1,60 @@
+name: R11 native gallery and Linux installer lifecycle
+on:
+  pull_request:
+    paths: ['rdte/native-gallery/**','.github/workflows/r11-native-gallery.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  gallery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      GOTOOLCHAIN: go1.25.0
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          src="$PWD/rdte/native-gallery"; ev="$RUNNER_TEMP/evidence"; mkdir -p "$ev"
+          test "$(git hash-object rdte/emblem-native/emblem.go)" = 610d8840f544d9b24e97b8b22c0aece66990d0cc
+          test "$(git hash-object rdte/product-smoke/core.go)" = a7872abebdf529b427d0c2c8c0c46650405b6237
+          mkdir "$RUNNER_TEMP/probe"; cd "$RUNNER_TEMP/probe"
+          git init -q donor; git -C donor fetch --depth=1 https://github.com/SemperSupra/EvoForge.git 02d587a0d684fb59af5d097ca6b81dfd5c87bf0a; git -C donor checkout --detach FETCH_HEAD
+          test "$(git -C donor rev-parse HEAD)" = 02d587a0d684fb59af5d097ca6b81dfd5c87bf0a
+          cp donor/LICENSE "$ev/reference.LICENSE"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool mesa-utils libgl1-mesa-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev libxkbcommon-dev libwayland-dev libxxf86vm-dev libasound2-dev python3-pil
+          { go version; xvfb-run -a glxinfo -B; } > "$ev/venue.txt"
+          mkdir build; cd build; cp "$src/gallery.go" .
+          python3 -c 'from pathlib import Path;import sys;s=Path(sys.argv[1]).read_text();a="type Row struct";assert s.count(a)==1;Path("renderer.go").write_text(s[:s.index(a)].replace("import(\"crypto/sha256\";\"encoding/json\";\"fmt\";\"strings\";\"math\")","import \"math\""))' "$GITHUB_WORKSPACE/rdte/emblem-native/emblem.go"
+          python3 -c 'from pathlib import Path;import sys;s=Path(sys.argv[1]).read_text();a="type RNG struct";b="type Candidate struct";assert s.count(a)==s.count(b)==1;Path("rng.go").write_text("package main\n"+s[s.index(a):s.index(b)])' "$GITHUB_WORKSPACE/rdte/product-smoke/core.go"
+          sha256sum renderer.go rng.go gallery.go > "$ev/source.sha256"
+          go mod init example.invalid/sgf-gallery
+          go get github.com/gen2brain/raylib-go/raylib@v0.55.1
+          go mod tidy; cp go.mod go.sum "$ev/"
+          go build -trimpath -o gallery .
+          pkg="$RUNNER_TEMP/package"; mkdir -p "$pkg/DEBIAN" "$pkg/usr/bin" "$pkg/usr/share/doc/sgf-native-gallery"
+          cp gallery "$pkg/usr/bin/sgf-native-gallery"; cp "$ev/reference.LICENSE" "$pkg/usr/share/doc/sgf-native-gallery/copyright"
+          printf 'Package: sgf-native-gallery\nVersion: 0.1.0\nArchitecture: amd64\nMaintainer: Experimental Qualification\nDepends: libc6, libgl1, libx11-6\nDescription: Bounded experimental native emblem gallery\n' > "$pkg/DEBIAN/control"
+          dpkg-deb --build --root-owner-group "$pkg" "$RUNNER_TEMP/gallery.deb"
+          sha256sum "$RUNNER_TEMP/gallery.deb" > "$ev/package.sha256"
+          dpkg-deb --info "$RUNNER_TEMP/gallery.deb" > "$ev/package.txt"
+          sudo dpkg -i "$RUNNER_TEMP/gallery.deb"
+          trap 'sudo dpkg -r sgf-native-gallery || true' EXIT
+          test "$(dpkg-query -W -f='${Status}' sgf-native-gallery)" = 'install ok installed'
+          /usr/bin/sgf-native-gallery --help | tee "$ev/help.txt"
+          timeout 110s xvfb-run -a /usr/bin/python3 "$src/drive.py" "$ev" /usr/bin/sgf-native-gallery | tee "$ev/interaction.log"
+          node "$src/oracle.mjs" "$ev" "$RUNNER_TEMP/probe/donor" | tee "$ev/oracle.log"
+          sudo dpkg -r sgf-native-gallery; trap - EXIT
+          test ! -e /usr/bin/sgf-native-gallery
+          printf 'install/launch/uninstall PASS\n' | tee "$ev/lifecycle.txt"
+          rm "$RUNNER_TEMP/gallery.deb"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: r11-native-gallery
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 7
