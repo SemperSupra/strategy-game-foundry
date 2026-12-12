@@ -1,0 +1,55 @@
+name: R10 native live flight and canonical actuator oracle
+on:
+  pull_request:
+    paths: ['rdte/native-flight/**','.github/workflows/r10-native-flight.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  flight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      GOTOOLCHAIN: go1.25.0
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          src="$PWD/rdte/native-flight"; ev="$RUNNER_TEMP/evidence"; mkdir -p "$ev"
+          test "$(git hash-object rdte/product-smoke/core.go)" = a7872abebdf529b427d0c2c8c0c46650405b6237
+          mkdir "$RUNNER_TEMP/probe"; cd "$RUNNER_TEMP/probe"
+          git init -q donor; git -C donor fetch --depth=1 https://github.com/mark-e-deyoung/open-space-duel.git 060c4af0ab07aac95db37b228d2cfbefc5fdb638
+          git -C donor checkout --detach FETCH_HEAD
+          test "$(git -C donor rev-parse HEAD)" = 060c4af0ab07aac95db37b228d2cfbefc5fdb638
+          cp donor/LICENSE "$ev/reference.LICENSE"; git -C donor rev-parse HEAD > "$ev/reference.commit"
+          cp "$src/reference.ts" .
+          npm init -y >/dev/null
+          npm install --ignore-scripts --save-exact esbuild@0.21.5
+          cp package-lock.json "$ev/"
+          npx esbuild reference.ts --bundle --platform=node --format=esm --outfile=reference.mjs
+          node reference.mjs "$ev" | tee "$ev/reference.log"
+          python3 -c 'from pathlib import Path;import sys;s=Path(sys.argv[1]).read_text();a="type State struct";b="type Agreement struct";assert s.count(a)==s.count(b)==1;Path("steer.go").write_text("package main\nimport \"math\"\n"+s[s.index(a):s.index(b)])' "$GITHUB_WORKSPACE/rdte/product-smoke/core.go"
+          cp "$src/flight.go" "$src/cli.go" .
+          sha256sum steer.go flight.go > "$ev/source.sha256"
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/flight-cli" flight.go steer.go cli.go
+          "$RUNNER_TEMP/flight-cli" < "$ev/input.json" > "$ev/native.json"
+          node "$src/check.mjs" "$ev" | tee "$ev/compare.log"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool mesa-utils libgl1-mesa-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev libxkbcommon-dev libwayland-dev libxxf86vm-dev libasound2-dev python3-pil
+          { go version; xvfb-run -a glxinfo -B; } > "$ev/venue.txt"
+          mkdir "$RUNNER_TEMP/trainer"; cp steer.go flight.go "$src/native.go" "$RUNNER_TEMP/trainer/"
+          cd "$RUNNER_TEMP/trainer"
+          go mod init example.invalid/flighttrainer
+          go get github.com/gen2brain/raylib-go/raylib@v0.55.1
+          go mod tidy; cp go.mod go.sum "$ev/"
+          go build -trimpath -o "$RUNNER_TEMP/trainer-bin" .
+          timeout 110s xvfb-run -a /usr/bin/python3 "$src/drive.py" "$ev" "$RUNNER_TEMP/trainer-bin" | tee "$ev/interaction.log"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: r10-native-flight
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 7

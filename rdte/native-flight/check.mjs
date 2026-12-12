@@ -1,0 +1,4 @@
+import {readFile} from 'node:fs/promises';import {join} from 'node:path';import assert from 'node:assert/strict';
+const dir=process.argv[2],a=JSON.parse(await readFile(join(dir,'native.json'),'utf8')),b=JSON.parse(await readFile(join(dir,'expected.json'),'utf8'));
+let maxAbs=0,scalars=0;function cmp(x,y,path='root'){if(typeof y==='number'){assert.equal(typeof x,'number',path);const err=Math.abs(x-y);maxAbs=Math.max(maxAbs,err);scalars++;assert.ok(Number.isFinite(x)&&err<=1e-8*Math.max(1,Math.abs(y)),path+' '+x+' != '+y);return}if(y===null||typeof y!=='object'){assert.equal(x,y,path);return}assert.deepEqual(Object.keys(x).sort(),Object.keys(y).sort(),path);for(const k of Object.keys(y))cmp(x[k],y[k],path+'.'+k)}
+cmp(a,b);console.log(JSON.stringify({reference:'PASS',cases:a.length,ticks:a.reduce((n,x)=>n+x.states.length,0),scalars,maxAbs,scope:'actuator/translation subset, not full match'}));
