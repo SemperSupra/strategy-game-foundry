@@ -1,0 +1,54 @@
+name: R13 oriented direct volume rendering and clipping
+on:
+  pull_request:
+    paths: ['rdte/volume-view/**','.github/workflows/r13-volume-view.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  volume:
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [native, browser]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          src="$PWD/rdte/volume-view"; ev="$RUNNER_TEMP/evidence"; mkdir -p "$ev"
+          test "$(git hash-object rdte/editor-doe/fixture.py)" = c6fe7ecc2b084cd980ba1fe0bc05e66ea7f08aae
+          python3 rdte/editor-doe/fixture.py "$ev"
+          python3 "$src/prepare.py" "$ev" | tee "$ev/fixture.log"
+          if [ "${{ matrix.backend }}" = native ]; then
+            python3 -m venv "$RUNNER_TEMP/venv"
+            "$RUNNER_TEMP/venv/bin/pip" install 'vtk==9.4.2' 'numpy==2.2.6' 'pillow==11.3.0'
+            "$RUNNER_TEMP/venv/bin/pip" freeze > "$ev/requirements.txt"
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends xvfb xauth libgl1 mesa-utils
+            xvfb-run -a glxinfo -B > "$ev/venue.txt"
+            xvfb-run -a "$RUNNER_TEMP/venv/bin/python" "$src/native.py" "$ev" | tee "$ev/native.log"
+            "$RUNNER_TEMP/venv/bin/python" "$src/verify.py" "$ev" native | tee "$ev/visual.log"
+          else
+            mkdir "$RUNNER_TEMP/browser"; cd "$RUNNER_TEMP/browser"; cp "$src/browser-app.mjs" "$src/browser.mjs" .
+            npm init -y >/dev/null
+            npm install --ignore-scripts --save-exact @kitware/vtk.js@38.2.16 esbuild@0.21.5 playwright@1.58.2
+            cp package-lock.json "$ev/"
+            npx esbuild browser-app.mjs --bundle --platform=browser --format=esm --outfile="$ev/bundle.js"
+            npx playwright install --with-deps chromium
+            node browser.mjs "$ev" | tee "$ev/browser.log"
+            sudo apt-get install -y --no-install-recommends python3-pil
+            /usr/bin/python3 "$src/verify.py" "$ev" browser | tee "$ev/visual.log"
+            rm "$ev/bundle.js"
+          fi
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: r13-volume-${{ matrix.backend }}
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 7
