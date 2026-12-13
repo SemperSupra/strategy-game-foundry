@@ -1,0 +1,64 @@
+name: R13 installed shared-session native evolution gallery
+on:
+  pull_request:
+    paths: ['rdte/gallery-desktop/**','.github/workflows/r13-gallery-desktop.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  gallery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      GOTOOLCHAIN: go1.25.0
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
+        with:
+          go-version: '1.25.0'
+          cache: false
+      - run: |
+          set -euo pipefail
+          src="$PWD/rdte/gallery-desktop"; ev="$RUNNER_TEMP/evidence"; mkdir -p "$ev"
+          test "$(git hash-object rdte/gallery-session/session.go)" = 79bf08503e542ba33d227cfa90034f21204c29b2
+          test "$(git hash-object rdte/gallery-session/compose.py)" = db707a396e5207821d573eb7847f046473cf7d1e
+          mkdir "$RUNNER_TEMP/probe"; cd "$RUNNER_TEMP/probe"
+          git init -q donor; git -C donor fetch --depth=1 https://github.com/SemperSupra/EvoForge.git 02d587a0d684fb59af5d097ca6b81dfd5c87bf0a; git -C donor checkout --detach FETCH_HEAD
+          test "$(git -C donor rev-parse HEAD)" = 02d587a0d684fb59af5d097ca6b81dfd5c87bf0a
+          cp donor/LICENSE "$ev/reference.LICENSE"; git -C donor rev-parse HEAD > "$ev/reference.commit"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool mesa-utils libgl1-mesa-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev libxkbcommon-dev libwayland-dev libxxf86vm-dev libasound2-dev python3-pil
+          { go version; xvfb-run -a glxinfo -B; } > "$ev/venue.txt"
+          mkdir -p build/motif
+          python3 "$GITHUB_WORKSPACE/rdte/gallery-session/compose.py" "$GITHUB_WORKSPACE" "$PWD/build"
+          node "$GITHUB_WORKSPACE/rdte/motif-native/generate.mjs" "$PWD/donor" "$PWD/motif-oracle" "$PWD/build/motif" | tee "$ev/catalog.log"
+          cd build; cp "$GITHUB_WORKSPACE/rdte/gallery-session/session.go" "$src/desktop.go" .
+          go mod init example.invalid/gallery
+          go get github.com/gen2brain/raylib-go/raylib@v0.55.1
+          go mod tidy; cp go.mod go.sum "$ev/"
+          go build -trimpath -o gallery .
+          pkg="$RUNNER_TEMP/package"; mkdir -p "$pkg/DEBIAN" "$pkg/usr/bin" "$pkg/usr/share/doc/sgf-evolution-gallery"
+          cp gallery "$pkg/usr/bin/sgf-evolution-gallery"; cp "$ev/reference.LICENSE" "$pkg/usr/share/doc/sgf-evolution-gallery/copyright"
+          printf 'Package: sgf-evolution-gallery\nVersion: 0.2.0\nArchitecture: amd64\nMaintainer: Experimental Qualification\nDepends: libc6, libgl1, libx11-6\nDescription: Bounded experimental native evolution gallery\n' > "$pkg/DEBIAN/control"
+          dpkg-deb --build --root-owner-group "$pkg" "$RUNNER_TEMP/gallery.deb"
+          sha256sum "$RUNNER_TEMP/gallery.deb" > "$ev/package.sha256"
+          sudo dpkg -i "$RUNNER_TEMP/gallery.deb"
+          trap 'sudo dpkg -r sgf-evolution-gallery || true' EXIT
+          test "$(dpkg-query -W -f='${Status}' sgf-evolution-gallery)" = 'install ok installed'
+          /usr/bin/sgf-evolution-gallery --help | tee "$ev/help.txt"
+          timeout 160s xvfb-run -a /usr/bin/python3 "$src/drive.py" "$ev" /usr/bin/sgf-evolution-gallery | tee "$ev/interaction.log"
+          node "$src/oracle.mjs" "$ev" "$RUNNER_TEMP/probe/donor" | tee "$ev/oracle.log"
+          sudo dpkg -r sgf-evolution-gallery; trap - EXIT
+          test ! -e /usr/bin/sgf-evolution-gallery
+          test -f "$ev/emblem/session.json"; test -f "$ev/motif/session.json"
+          printf 'install/launch/uninstall and user-data retention PASS\n' | tee "$ev/lifecycle.txt"
+          rm "$RUNNER_TEMP/gallery.deb"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: r13-gallery-desktop
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 7
