@@ -11,8 +11,7 @@ once(' refresh();report("ready","READY",nil)\n for !rl.WindowShouldClose(){','''
  frames:=0
  for !rl.WindowShouldClose(){
   if qualification&&frames==0{
-   if !resume{dispatch("select",number(2),nil);dispatch("edit",number(4),number(60000));dispatch("pick",nil,nil);dispatch("mutate",nil,nil);dispatch("undo",nil,nil);dispatch("mutate",nil,nil);dispatch("advance",nil,nil)}
-   else{dispatch("mutate",nil,nil)}
+   if !resume{dispatch("select",number(2),nil);dispatch("edit",number(4),number(60000));dispatch("pick",nil,nil);dispatch("mutate",nil,nil);dispatch("undo",nil,nil);dispatch("mutate",nil,nil);dispatch("advance",nil,nil)} else{dispatch("mutate",nil,nil)}
    must(store(path,m));report("save","ACCEPTED",nil)
   }''')
 once('  if rl.IsKeyPressed(rl.KeyF12){seq++;name:=fmt.Sprintf("capture-%d.png",seq);rl.TakeScreenshot(name);report("capture","ACCEPTED",nil)}','''  if rl.IsKeyPressed(rl.KeyF12)||(qualification&&frames==4){seq++;name:=fmt.Sprintf("capture-%d.png",seq);rl.TakeScreenshot(name);report("capture","ACCEPTED",nil)}

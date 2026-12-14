@@ -43,6 +43,7 @@ jobs:
           node "$GITHUB_WORKSPACE/rdte/motif-native/generate.mjs" "$PWD/donor" "$PWD/motif-oracle" "$PWD/build/motif" | tee "$ev/catalog.log"
           cd build; cp "$GITHUB_WORKSPACE/rdte/gallery-session/session.go" .
           "$py" "$src/prepare.py" "$GITHUB_WORKSPACE/rdte/gallery-desktop/desktop.go" desktop.go
+          gofmt -w desktop.go
           cp "$ev/reference.LICENSE" .
           go mod init example.invalid/gallery
           go get github.com/gen2brain/raylib-go/raylib@v0.55.1
