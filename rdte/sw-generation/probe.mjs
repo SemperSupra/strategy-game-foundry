@@ -27,7 +27,7 @@ const active=()=>get('active','current');
 const put=async(store,key,value)=>{const d=await db();try{return await new Promise((ok,no)=>{const tx=d.transaction(store,'readwrite');tx.objectStore(store).put(value,key);tx.oncomplete=()=>ok();tx.onabort=()=>no(tx.error??Error('aborted'));tx.onerror=()=>no(tx.error)})}finally{d.close()}};
 const release=async client=>{if(!client)throw Error('missing client identity');const d=await db();try{return await new Promise((ok,no)=>{const tx=d.transaction('pins','readwrite'),st=tx.objectStore('pins'),r=st.get(client);let had=false;r.onsuccess=()=>{had=!!r.result;if(had)st.delete(client)};tx.oncomplete=()=>ok(had);tx.onabort=()=>no(tx.error??Error('aborted'));tx.onerror=()=>no(tx.error)})}finally{d.close()}};
 // Explicit completed-stage retirement only. Never infer that a missing client is quiescent.
-const retire=async g=>{if(!g||typeof g.cache!=='string')throw Error('invalid generation');const d=await db();let decision;try{
+const retire=async (g,qualificationInterrupt=false)=>{if(!g||typeof g.cache!=='string')throw Error('invalid generation');const d=await db();let decision;try{
  decision=await new Promise((ok,no)=>{const tx=d.transaction(['active','pins'],'readwrite'),st=tx.objectStore('active'),pins=tx.objectStore('pins');let why=null,already=false;
  const reqs=[st.get('staged:'+g.cache),st.get('retired:'+g.cache),st.get('current'),pins.getAll()];let remain=reqs.length;
  for(const r of reqs)r.onsuccess=()=>{if(--remain)return;const [known,tomb,current,all]=reqs.map(q=>q.result);if(JSON.stringify(known)!==JSON.stringify(g)){why='unknown completed generation';return}if(tomb){already=true;return}if(current?.cache===g.cache){why='active generation';return}if(all.some(p=>p.cache===g.cache)){why='pinned generation';return}st.put(g,'retired:'+g.cache)};
@@ -35,6 +35,8 @@ const retire=async g=>{if(!g||typeof g.cache!=='string')throw Error('invalid gen
  });
  }finally{d.close()}
  // Tombstone is committed before the external cache deletion. Retry is idempotent.
+ // Deliberate test-only failure at the durable boundary; does not simulate power loss.
+ if(qualificationInterrupt===true)throw Error('qualification interruption after tombstone');
  const deleted=await caches.delete(g.cache);return {retired:true,already:decision.already,deleted};
 };
 // One stable worker serializes admitted operations, including virtual reads, before retirement.
@@ -51,7 +53,7 @@ const validate=async g=>{for(const a of forGen(g).artifacts)await read(g,a.id)};
 const stage=async(release,profile,host)=>{const selected=plan(release,profile,host),g={release,profile,host,cache:'r10-stage-'+crypto.randomUUID()},c=await caches.open(g.cache);try{for(const a of selected.artifacts){const b=await verified(a,await fetch(key(a),{cache:'no-store',redirect:'error'}));await c.put(key(a),new Response(b))}await validate(g);await put('active','staged:'+g.cache,g);return g}catch(e){await caches.delete(g.cache);throw e}};
 self.addEventListener('install',e=>e.waitUntil(STORAGE_SCHEMA===1?self.skipWaiting():Promise.reject(Error('incompatible storage schema'))));
 self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));
-self.addEventListener('message',e=>{e.waitUntil(serial(async()=>{try{const m=e.data;let value;if(m.op==='version')value={revision:WORKER_REVISION,schema:STORAGE_SCHEMA};else if(m.op==='stage')value=await stage(m.release,m.profile,m.host);else if(m.op==='activate'){await validate(m.next);value=await cas(m.expected,m.next)}else if(m.op==='active')value=await active();else if(m.op==='retire')value=await retire(m.generation);else if(m.op==='release-pin')value=await release(e.source?.id);else throw Error('unknown op');e.ports[0].postMessage({ok:true,value})}catch(x){e.ports[0].postMessage({ok:false,reason:x.message})}}))});
+self.addEventListener('message',e=>{e.waitUntil(serial(async()=>{try{const m=e.data;let value;if(m.op==='version')value={revision:WORKER_REVISION,schema:STORAGE_SCHEMA};else if(m.op==='stage')value=await stage(m.release,m.profile,m.host);else if(m.op==='activate'){await validate(m.next);value=await cas(m.expected,m.next)}else if(m.op==='active')value=await active();else if(m.op==='retire')value=await retire(m.generation);else if(m.op==='qualification-interrupt-retire')value=await retire(m.generation,true);else if(m.op==='release-pin')value=await release(e.source?.id);else throw Error('unknown op');e.ports[0].postMessage({ok:true,value})}catch(x){e.ports[0].postMessage({ok:false,reason:x.message})}}))});
 self.addEventListener('fetch',e=>{const u=new URL(e.request.url);if(u.origin!==self.location.origin||!u.pathname.startsWith('/view/'))return;
  e.respondWith(serial(async()=>{try{if(e.request.method!=='GET'||u.search)throw Error('unsupported request');const id=Object.keys(routes).find(k=>routes[k]===u.pathname.slice(6));if(!id)throw Error('not admitted path');const g=e.request.mode==='navigate'&&id==='index'?await pin(e.resultingClientId):await get('pins',e.clientId);const b=await read(g,id);return new Response(b,{headers:{'Content-Type':types[id],'Cache-Control':'no-store'}})}catch(x){return new Response('refused: '+x.message,{status:503,headers:{'Cache-Control':'no-store','Content-Type':'text/plain'}})}}))});
 `;
@@ -129,9 +131,48 @@ try{
  if(act.ok&&act.value===true){assert.match(ret.reason,/active generation/);assert.equal(await ok({op:'activate',expected:raceGen,next:a}),true);assert.equal((await ok({op:'retire',generation:raceGen})).retired,true)}
  else{assert.match(act.reason,/retired generation/);assert.equal(ret.value.retired,true)}
  results.activationRetirementRace=true;
+ // Both deterministic queue orderings with two in-flight messages from the same controlled page.
+ // This is a stable-worker serial ordering test, not simultaneous cross-worker execution.
+ const pair=async(page,messages)=>page.evaluate(async messages=>{
+  const host=['dom'];if(document.createElement('canvas').getContext('2d'))host.push('canvas');
+  const controller=navigator.serviceWorker.controller;
+  return Promise.all(messages.map(m=>new Promise((resolve,reject)=>{
+   const channel=new MessageChannel(),timer=setTimeout(()=>reject(Error('qualification RPC deadline')),10000);
+   channel.port1.onmessage=e=>{clearTimeout(timer);channel.port1.close();resolve(e.data)};
+   controller.postMessage({...m,host},[channel.port2]);
+  })));
+ },messages);
+ const firstRetire=await ok({op:'stage',release:'b',profile:'minimum'});
+ const retiredFirst=await pair(ctl,[{op:'retire',generation:firstRetire},{op:'activate',expected:a,next:firstRetire}]);
+ assert.deepEqual(retiredFirst[0],{ok:true,value:{retired:true,already:false,deleted:true}});
+ assert.equal(retiredFirst[1].ok,false);assert.match(retiredFirst[1].reason,/retired generation/);assert.deepEqual(await ok({op:'active'}),a);
+ results.orderedRetirementFirst=true;
+ const firstActivate=await ok({op:'stage',release:'b',profile:'minimum'});
+ const activatedFirst=await pair(ctl,[{op:'activate',expected:a,next:firstActivate},{op:'retire',generation:firstActivate}]);
+ assert.deepEqual(activatedFirst[0],{ok:true,value:true});assert.equal(activatedFirst[1].ok,false);assert.match(activatedFirst[1].reason,/active generation/);
+ assert.equal(await ok({op:'activate',expected:firstActivate,next:a}),true);assert.equal((await ok({op:'retire',generation:firstActivate})).deleted,true);results.orderedActivationFirst=true;
+ // Exact stage identity is required; matching cache prefix is not authorization to delete.
+ const forged={...firstActivate,cache:'unrelated-owner-cache'};
+ await refused({op:'retire',generation:forged},/unknown completed generation/);
+ const forgedKnown=await ok({op:'stage',release:'b',profile:'minimum'});
+ await refused({op:'retire',generation:{...forgedKnown,profile:'enhanced'}},/unknown completed generation/);
+ assert.equal(await ctl.evaluate(g=>caches.has(g.cache),forgedKnown),true);
+ assert.equal((await ok({op:'retire',generation:forgedKnown})).deleted,true);results.forgedStageRefused=true;
+ // Deliberately interrupt between durable tombstone and separate cache deletion.
+ const interrupted=await ok({op:'stage',release:'b',profile:'minimum'});
+ await refused({op:'qualification-interrupt-retire',generation:interrupted},/qualification interruption after tombstone/);
+ assert.equal(await ctl.evaluate(g=>caches.has(g.cache),interrupted),true);
+ await refused({op:'activate',expected:a,next:interrupted},/retired generation/);assert.deepEqual(await ok({op:'active'}),a);results.interruptedDeletionFailClosed=true;
+ // Real compatible worker replacement; retry consumes the committed tombstone.
+ const recoveryWorker=await updateWorker('r14',1,'activated');await waitRevision(ctl,'r14');await waitRevision(old,'r14');
+ assert.equal(await ctl.evaluate(g=>caches.has(g.cache),interrupted),true);
+ await refused({op:'activate',expected:a,next:interrupted},/retired generation/);
+ const recovered=await ok({op:'retire',generation:interrupted});assert.deepEqual(recovered,{retired:true,already:true,deleted:true});
+ assert.equal(await ctl.evaluate(g=>caches.has(g.cache),interrupted),false);
+ assert.deepEqual(await ok({op:'active'}),a);assert.deepEqual(await read(old,'rich'),{status:200,text:'a:rich'});results.retirementRetryAfterWorkerReplacement=true;
  assert.equal(await ctl.evaluate(()=>caches.has('unrelated-owner-cache')),true);results.unrelatedCachePreserved=true;
  await context.setOffline(true);const afterRetire=await open('a');assert.deepEqual(await read(afterRetire,'rich'),{status:200,text:'a:rich'});assert.deepEqual(await read(old,'rich'),{status:200,text:'a:rich'});results.offlineRetainedGeneration=true;
  results.noViewOriginRequests=requests.filter(x=>x.startsWith('view/')).length===0;assert.equal(results.noViewOriginRequests,true);
- console.log(JSON.stringify({scope:'actual worker generation/script lifecycle and explicit completed-stage retirement; not automatic GC or CAPE trust',...results,workerStates:{failed,upgraded,downgraded},retirementRace:retiredRace}));
- await mkdir(process.env.EVIDENCE,{recursive:true});await writeFile(join(process.env.EVIDENCE,'receipt.json'),JSON.stringify({results,requests,browser:browser.version(),scope:'public synthetic fixture only; explicit completed-stage retirement and voluntary pin release, automatic orphan/pin GC, migration/trust/crash gates separate'},null,2));
+ console.log(JSON.stringify({scope:'actual worker lifecycle, both serial operation orders and explicit interrupted-retirement recovery; not automatic GC or CAPE trust',...results,workerStates:{failed,upgraded,downgraded,recoveryWorker},retirementRace:retiredRace,ordered:{retiredFirst,activatedFirst}}));
+ await mkdir(process.env.EVIDENCE,{recursive:true});await writeFile(join(process.env.EVIDENCE,'receipt.json'),JSON.stringify({results,requests,browser:browser.version(),scope:'public synthetic fixture only; explicit fault-injected retirement interruption/retry after compatible worker replacement, automatic orphan/pin GC, migration/trust/power-loss gates separate'},null,2));
 }finally{await context.close();await browser.close();await new Promise(r=>server.close(r))}
