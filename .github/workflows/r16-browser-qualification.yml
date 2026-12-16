@@ -1,0 +1,42 @@
+name: Browser qualification for local fixtures
+on:
+  pull_request:
+    paths:
+      - 'rdte/browser-qualification/**'
+      - '.github/workflows/r16-browser-qualification.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        probe: [offline, visual]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Run Chromium probe
+        env:
+          PROBE: ${{ matrix.probe }}
+        run: |
+          set -euo pipefail
+          export EVIDENCE="$RUNNER_TEMP/evidence"
+          mkdir -p "$EVIDENCE"
+          git rev-parse HEAD | tee "$EVIDENCE/revision.txt"
+          node --version
+          node --check "rdte/browser-qualification/$PROBE.mjs"
+          npm install --prefix "$RUNNER_TEMP/browser" --no-save --ignore-scripts --no-audit --no-fund playwright@1.58.2
+          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium
+          export PLAYWRIGHT_MODULE="$RUNNER_TEMP/browser/node_modules/playwright/index.mjs"
+          node "rdte/browser-qualification/$PROBE.mjs" | tee "$EVIDENCE/probe.log"
+          test -s "$EVIDENCE/$PROBE.json"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: r16-${{ matrix.probe }}
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 7
