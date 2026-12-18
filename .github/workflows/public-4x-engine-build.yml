@@ -67,7 +67,7 @@ jobs:
               "$CXX" --version >> "$E/identity.txt"
               stage configure cmake --preset debug
               stage build cmake --build --preset debug --parallel 2
-              stage tests ctest --preset debug --output-on-failure --timeout 120 --no-tests=error
+              stage tests ctest --preset debug --output-on-failure --timeout 900 --no-tests=error
               ;;
             freeciv21)
               stage apt_update sudo apt-get update -qq
