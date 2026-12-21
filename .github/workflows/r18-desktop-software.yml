@@ -1,0 +1,116 @@
+name: Gallery desktop software presentation
+on:
+  pull_request:
+    paths:
+      - 'rdte/desktop-software/**'
+      - '.github/workflows/r18-desktop-software.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            arch: amd64
+            cgo: "0"
+            py: python
+            suffix: ".exe"
+          - os: macos-15
+            arch: arm64
+            cgo: "1"
+            py: python3
+            suffix: ""
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    env:
+      GOTOOLCHAIN: go1.25.0
+      CGO_ENABLED: ${{ matrix.cgo }}
+      GOARCH: ${{ matrix.arch }}
+      PY: ${{ matrix.py }}
+      SUFFIX: ${{ matrix.suffix }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
+        with:
+          go-version: '1.25.0'
+          cache: false
+      - name: Pin public sources, installer harness and pixel witness
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/evidence" "$RUNNER_TEMP/probe/harness"
+          git rev-parse HEAD | tee "$RUNNER_TEMP/evidence/revision.txt"
+          verify() { test "$(git rev-parse "HEAD:rdte/$1")" = "$2"; git show "HEAD:rdte/$1" > "rdte/$1"; }
+          verify gallery-desktop/desktop.go 4498e21ffa64bd3adf04121a08968f8f66da7dd0
+          verify gallery-desktop/oracle.mjs 85a20dd67001e6793e4c1c1818b89c0cf01a5936
+          verify gallery-session/session.go 79bf08503e542ba33d227cfa90034f21204c29b2
+          verify gallery-session/compose.py db707a396e5207821d573eb7847f046473cf7d1e
+          verify product-smoke/core.go a7872abebdf529b427d0c2c8c0c46650405b6237
+          verify emblem-native/emblem.go 610d8840f544d9b24e97b8b22c0aece66990d0cc
+          verify motif-native/motif.go 0e2b9b80aaae90623c34b9a27cb9cfa3ac1201ab
+          verify motif-native/generate.mjs 525932108d714cdb48887149245a58ea3757dffe
+          harness=e0949e4a9a1672140c77d92b26564304c9f05ea1
+          git fetch --no-tags --depth=1 https://github.com/SemperSupra/strategy-game-foundry.git "$harness"
+          test "$(git rev-parse FETCH_HEAD)" = "$harness"
+          extract() {
+            test "$(git rev-parse "$harness:rdte/gallery-packaging/$1")" = "$2"
+            git show "$harness:rdte/gallery-packaging/$1" > "$RUNNER_TEMP/probe/harness/$1"
+          }
+          extract check.go 3333418934c4403a0ede37a3fddfe1ac15b9d1fe
+          extract package.py 63e2360e96ee326b21a8efe65c05c8c43ebb70f4
+          extract prepare.py ed76d7f8fc5c3ada04001ca721bb375bc58559f2
+          cd "$RUNNER_TEMP/probe"
+          ref=02d587a0d684fb59af5d097ca6b81dfd5c87bf0a
+          git init -q donor
+          git -C donor fetch --depth=1 https://github.com/SemperSupra/EvoForge.git "$ref"
+          git -C donor checkout --detach FETCH_HEAD
+          test "$(git -C donor rev-parse HEAD)" = "$ref"
+      - name: Compile the scripted adapter and refuse unscripted launch
+        run: |
+          set -euo pipefail
+          src="$PWD/rdte/desktop-software"
+          ev="$RUNNER_TEMP/evidence"
+          cd "$RUNNER_TEMP/probe"
+          { go version; go env GOOS GOARCH CGO_ENABLED; node --version; "$PY" --version; } | tee "$ev/venue.txt"
+          mkdir -p build/motif
+          "$PY" "$GITHUB_WORKSPACE/rdte/gallery-session/compose.py" "$GITHUB_WORKSPACE" "$PWD/build"
+          node "$GITHUB_WORKSPACE/rdte/motif-native/generate.mjs" "$PWD/donor" "$PWD/motif-oracle" "$PWD/build/motif" | tee "$ev/catalog.log"
+          cp donor/LICENSE build/reference.LICENSE
+          cp "$GITHUB_WORKSPACE/rdte/gallery-session/session.go" build/
+          cp -r "$src/surface" build/
+          cd build
+          "$PY" ../harness/prepare.py "$GITHUB_WORKSPACE/rdte/gallery-desktop/desktop.go" desktop.go
+          "$PY" "$src/bind.py" desktop.go
+          gofmt -w desktop.go surface/*.go
+          cp surface/*.go "$ev/"
+          go mod init example.invalid/gallery
+          go build -trimpath -o "gallery$SUFFIX" session.go ga.go desktop.go
+          go build -trimpath -o "check$SUFFIX" ../harness/check.go
+          "./gallery$SUFFIX" --help
+          code=0
+          "./gallery$SUFFIX" emblem unexpected || code=$?
+          test "$code" = 2 && test ! -e unexpected || exit 1
+      - name: Install, open twice, compare client captures and remove package
+        run: |
+          set -euo pipefail
+          ev="$RUNNER_TEMP/evidence"
+          cd "$RUNNER_TEMP/probe/build"
+          "$PY" ../harness/package.py "$RUNNER_TEMP/probe" "$PWD" "$ev" | tee "$ev/lifecycle.log"
+          "$PY" "$GITHUB_WORKSPACE/rdte/desktop-software/check_trace.py" "$ev" | tee "$ev/trace.log"
+          node "$GITHUB_WORKSPACE/rdte/gallery-desktop/oracle.mjs" "$ev" "$RUNNER_TEMP/probe/donor" | tee "$ev/oracle.log"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: r18-desktop-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/evidence/
+            !${{ runner.temp }}/evidence/install.log
+            !${{ runner.temp }}/evidence/uninstall.log
+          retention-days: 7
