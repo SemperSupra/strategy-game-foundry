@@ -1,0 +1,11 @@
+# Browser observation and offline continuity
+
+The [public reference experiment](https://github.com/SemperSupra/oxce-mods/actions/runs/50577795194/job/156063974865) defines 16 cases for observer capability, event channel, research and optional audio. Preserve its row ordering, counts and SHA-256 digest. The renderer receives only the projected presentation and audio switch. It has no access to the original event, observer capability or research flag.
+
+Run `node rdte/observation-browser/observe.mjs --reference` for the deterministic check. Three negative controls introduce a false observation, incorrect caption and an omitted cue. The pinned workflow exercises Chromium, WebKit and Firefox with generated shapes and an offline oscillator. Each case checks actual canvas pixels, captions and rendered audio energy. Each muted/unmuted pair must have identical screenshots in its own browser. Three example frames, version, measurements and source revision are retained per job for seven days.
+
+The origin shutdown check reuses the [two-reader fixture](../browser-qualification/README.md) in a temporary module with the selected browser and a stopped HTTP listener. The original source is pinned by Git blob and is unchanged. All three engines independently test installation, waiting, scope isolation, offline reopen and missing-file handling. The server closes its listener and all active connections. An observer outside both worker scopes must fail to fetch an uncached URL before and after the cache checks. Run with ENGINE set to chromium, firefox or webkit, plus the same PLAYWRIGHT_MODULE and EVIDENCE variables.
+
+The [emulated offline comparison](https://github.com/SemperSupra/strategy-game-foundry/actions/runs/50733594352) produced two failures. Firefox reached the server for a worker script and WebKit reported an internal navigation error. [Chromium previously passed the emulated case](https://github.com/SemperSupra/strategy-game-foundry/actions/runs/49894088350). Stopping the listener measures behavior with no reachable origin. A successful result here does not resolve browser network emulation or establish that a browser never tries to check for updates.
+
+Scope is engine-level headless tests on standard Ubuntu runners. These checks cover no physical speakers, mobile OS, user comprehension, assistive technology or deployment.

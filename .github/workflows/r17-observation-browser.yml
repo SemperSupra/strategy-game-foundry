@@ -1,0 +1,51 @@
+name: Browser observation and offline continuity
+on:
+  pull_request:
+    paths:
+      - 'rdte/observation-browser/**'
+      - '.github/workflows/r17-observation-browser.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, firefox, webkit]
+    env:
+      ENGINE: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Prepare browser
+        id: setup
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/receipt"
+          git rev-parse HEAD | tee "$RUNNER_TEMP/receipt/revision.txt"
+          node --version
+          node rdte/observation-browser/observe.mjs --reference
+          npm install --prefix "$RUNNER_TEMP/browser" --no-save --ignore-scripts --no-audit --no-fund playwright@1.58.2
+          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps "$ENGINE"
+          echo "PLAYWRIGHT_MODULE=$RUNNER_TEMP/browser/node_modules/playwright/index.mjs" >> "$GITHUB_ENV"
+          echo "EVIDENCE=$RUNNER_TEMP/receipt" >> "$GITHUB_ENV"
+      - name: Verify captions, rendered pixels and offline audio
+        id: observation
+        run: |
+          set -euo pipefail
+          node rdte/observation-browser/observe.mjs | tee "$EVIDENCE/observed.log"
+      - name: Verify two-reader continuity after origin shutdown
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          node rdte/observation-browser/origin-down.mjs | tee "$EVIDENCE/continuity.log"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: r17-${{ matrix.engine }}
+          path: ${{ runner.temp }}/receipt/
+          retention-days: 7
