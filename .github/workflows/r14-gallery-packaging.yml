@@ -1,0 +1,60 @@
+name: R14 native Windows and macOS gallery installer qualification
+on:
+  pull_request:
+    paths: ['rdte/gallery-packaging/**','.github/workflows/r14-gallery-packaging.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 18
+    env:
+      GOTOOLCHAIN: go1.25.0
+      CGO_ENABLED: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
+        with:
+          go-version: '1.25.0'
+          cache: false
+      - shell: bash
+        run: |
+          set -euo pipefail
+          src="$PWD/rdte/gallery-packaging"; ev="$RUNNER_TEMP/evidence"; mkdir -p "$ev"
+          test "$(git hash-object rdte/gallery-desktop/desktop.go)" = 4498e21ffa64bd3adf04121a08968f8f66da7dd0
+          test "$(git hash-object rdte/gallery-session/session.go)" = 79bf08503e542ba33d227cfa90034f21204c29b2
+          test "$(git hash-object rdte/gallery-session/compose.py)" = db707a396e5207821d573eb7847f046473cf7d1e
+          mkdir "$RUNNER_TEMP/probe"; cd "$RUNNER_TEMP/probe"
+          git init -q donor; git -C donor fetch --depth=1 https://github.com/SemperSupra/EvoForge.git 02d587a0d684fb59af5d097ca6b81dfd5c87bf0a; git -C donor checkout --detach FETCH_HEAD
+          test "$(git -C donor rev-parse HEAD)" = 02d587a0d684fb59af5d097ca6b81dfd5c87bf0a
+          cp donor/LICENSE "$ev/reference.LICENSE"
+          suffix=""; py=python3
+          if [ "$RUNNER_OS" = Windows ]; then suffix=.exe; py=python; if [ -d /c/mingw64/bin ]; then export PATH="/c/mingw64/bin:$PATH"; fi; fi
+          { go version; go env GOOS GOARCH CC CGO_ENABLED; node --version; "$py" --version; } > "$ev/venue.txt"
+          mkdir -p build/motif
+          "$py" "$GITHUB_WORKSPACE/rdte/gallery-session/compose.py" "$GITHUB_WORKSPACE" "$PWD/build"
+          node "$GITHUB_WORKSPACE/rdte/motif-native/generate.mjs" "$PWD/donor" "$PWD/motif-oracle" "$PWD/build/motif" | tee "$ev/catalog.log"
+          cd build; cp "$GITHUB_WORKSPACE/rdte/gallery-session/session.go" .
+          "$py" "$src/prepare.py" "$GITHUB_WORKSPACE/rdte/gallery-desktop/desktop.go" desktop.go
+          gofmt -w desktop.go
+          cp "$ev/reference.LICENSE" .
+          go mod init example.invalid/gallery
+          go get github.com/gen2brain/raylib-go/raylib@v0.55.1
+          go mod tidy; cp go.mod go.sum "$ev/"
+          go build -trimpath -o "gallery$suffix" session.go ga.go desktop.go
+          CGO_ENABLED=0 go build -trimpath -o "check$suffix" "$src/check.go"
+          "$py" "$src/package.py" "$RUNNER_TEMP/probe" "$PWD" "$ev" | tee "$ev/lifecycle.log"
+          node "$GITHUB_WORKSPACE/rdte/gallery-desktop/oracle.mjs" "$ev" "$RUNNER_TEMP/probe/donor" | tee "$ev/oracle.log"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: r14-gallery-${{ matrix.os }}
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 7
