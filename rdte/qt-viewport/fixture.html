@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Counter layout trial</title>
+<style>
+* { box-sizing:border-box; }
+body { margin:0;padding:16px;background:#10263b;color:white;font:16px sans-serif; }
+main { display:grid;grid-template-columns: minmax(0,1fr) minmax(0,1fr);gap:12px; }
+section { padding:12px;background:#2c455d;border-radius:8px; }
+button { min-height:44px;background:#8ce5cd;color:#10263b;border:0;border-radius:6px;padding:8px 12px;font:inherit; }
+button:focus { outline:3px solid #ffda7c; }
+@media (max-width:720px) { main { grid-template-columns:1fr; } }
+</style>
+<h1>Counter trial</h1>
+<main><section><button id="advance">Advance</button><button id="restore">Restore</button>
+<p aria-live="polite" id="status">Count 0</p></section><section><p id="details">Select an action.</p></section></main>
+<script>
+let count=0, events=[], saved='{"count":0}';
+function render(){document.querySelector('#status').textContent='Count '+count;}
+document.querySelector('#advance').addEventListener('click',e=>{count++;events.push(['advance', e.isTrusted]);render();});
+document.querySelector('#restore').addEventListener('click',e=>{count=JSON.parse(saved).count; events.push(['restore', e.isTrusted]);render();});
+window.errors=[];
+window.addEventListener('error',e=>errors.push(e.message));
+window.readback=()=>JSON.stringify({count,events,status:document.querySelector('#status').textContent,
+  focus:document.activeElement.id, width:document.documentElement.clientWidth,scrollWidth:document.documentElement.scrollWidth,
+  buttons:[...document.querySelectorAll('button')].map(b=>b.getBoundingClientRect().height), errors,
+  columns:getComputedStyle(document.querySelector('main')).gridTemplateColumns.split(' ').length});
+</script></html>
