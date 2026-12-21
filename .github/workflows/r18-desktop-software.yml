@@ -1,20 +1,36 @@
-name: Windows gallery software presentation
+name: Gallery desktop software presentation
 on:
   pull_request:
     paths:
-      - 'rdte/r18-windows-software/**'
-      - '.github/workflows/r18-windows-software.yml'
+      - 'rdte/desktop-software/**'
+      - '.github/workflows/r18-desktop-software.yml'
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   qualify:
-    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            arch: amd64
+            cgo: "0"
+            py: python
+            suffix: ".exe"
+          - os: macos-15
+            arch: arm64
+            cgo: "1"
+            py: python3
+            suffix: ""
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     env:
       GOTOOLCHAIN: go1.25.0
-      CGO_ENABLED: "0"
-      GOARCH: amd64
+      CGO_ENABLED: ${{ matrix.cgo }}
+      GOARCH: ${{ matrix.arch }}
+      PY: ${{ matrix.py }}
+      SUFFIX: ${{ matrix.suffix }}
     defaults:
       run:
         shell: bash
@@ -59,39 +75,40 @@ jobs:
       - name: Compile the scripted adapter and refuse unscripted launch
         run: |
           set -euo pipefail
-          src="$PWD/rdte/r18-windows-software"
+          src="$PWD/rdte/desktop-software"
           ev="$RUNNER_TEMP/evidence"
           cd "$RUNNER_TEMP/probe"
-          { go version; go env GOOS GOARCH CGO_ENABLED; node --version; python --version; } | tee "$ev/venue.txt"
+          { go version; go env GOOS GOARCH CGO_ENABLED; node --version; "$PY" --version; } | tee "$ev/venue.txt"
           mkdir -p build/motif
-          python "$GITHUB_WORKSPACE/rdte/gallery-session/compose.py" "$GITHUB_WORKSPACE" "$PWD/build"
+          "$PY" "$GITHUB_WORKSPACE/rdte/gallery-session/compose.py" "$GITHUB_WORKSPACE" "$PWD/build"
           node "$GITHUB_WORKSPACE/rdte/motif-native/generate.mjs" "$PWD/donor" "$PWD/motif-oracle" "$PWD/build/motif" | tee "$ev/catalog.log"
           cp donor/LICENSE build/reference.LICENSE
           cp "$GITHUB_WORKSPACE/rdte/gallery-session/session.go" build/
-          cp -r "$src/gdiprobe" build/
+          cp -r "$src/surface" build/
           cd build
-          python ../harness/prepare.py "$GITHUB_WORKSPACE/rdte/gallery-desktop/desktop.go" desktop.go
-          python "$src/bind.py" desktop.go
-          gofmt -w desktop.go gdiprobe/view_windows.go
-          cp gdiprobe/view_windows.go "$ev/"
+          "$PY" ../harness/prepare.py "$GITHUB_WORKSPACE/rdte/gallery-desktop/desktop.go" desktop.go
+          "$PY" "$src/bind.py" desktop.go
+          gofmt -w desktop.go surface/*.go
+          cp surface/*.go "$ev/"
           go mod init example.invalid/gallery
-          go build -trimpath -o gallery.exe session.go ga.go desktop.go
-          go build -trimpath -o check.exe ../harness/check.go
-          ./gallery.exe --help
+          go build -trimpath -o "gallery$SUFFIX" session.go ga.go desktop.go
+          go build -trimpath -o "check$SUFFIX" ../harness/check.go
+          "./gallery$SUFFIX" --help
           code=0
-          ./gallery.exe emblem unexpected || code=$?
+          "./gallery$SUFFIX" emblem unexpected || code=$?
           test "$code" = 2 && test ! -e unexpected || exit 1
-      - name: Install, open twice, compare client captures and remove MSI
+      - name: Install, open twice, compare client captures and remove package
         run: |
           set -euo pipefail
           ev="$RUNNER_TEMP/evidence"
           cd "$RUNNER_TEMP/probe/build"
-          python ../harness/package.py "$RUNNER_TEMP/probe" "$PWD" "$ev" | tee "$ev/lifecycle.log"
+          "$PY" ../harness/package.py "$RUNNER_TEMP/probe" "$PWD" "$ev" | tee "$ev/lifecycle.log"
+          "$PY" "$GITHUB_WORKSPACE/rdte/desktop-software/check_trace.py" "$ev" | tee "$ev/trace.log"
           node "$GITHUB_WORKSPACE/rdte/gallery-desktop/oracle.mjs" "$ev" "$RUNNER_TEMP/probe/donor" | tee "$ev/oracle.log"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: r18-windows-software
+          name: r18-desktop-${{ matrix.os }}
           path: |
             ${{ runner.temp }}/evidence/
             !${{ runner.temp }}/evidence/install.log

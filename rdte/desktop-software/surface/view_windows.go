@@ -1,14 +1,10 @@
 //go:build windows && amd64
 
-// Package gdiprobe implements the drawing subset used by the scripted gallery.
-// All calls run on the window's owning thread. Only this process's client area
-// is used for presentation and capture.
-package gdiprobe
+package surface
 
 import (
 	"fmt"
 	"image"
-	"image/draw"
 	"image/png"
 	"os"
 	"runtime"
@@ -23,11 +19,7 @@ var (
 	def  = user.NewProc("DefWindowProcW")
 )
 
-const (
-	width   = 640
-	height  = 450
-	srcCopy = 0x00CC0020
-)
+const srcCopy = 0x00CC0020
 
 type rect struct{ left, top, right, bottom int32 }
 
@@ -66,7 +58,6 @@ var (
 	class                    windowClass
 	hwnd, back, frame, prior uintptr
 	closing                  bool
-	delay                    time.Duration
 )
 
 // Only for APIs where zero indicates failure. A panic aborts qualification.
@@ -177,40 +168,7 @@ func WindowShouldClose() bool {
 	return closing
 }
 
-// Keyboard input is deliberately disabled for deterministic scripted runs.
-const (
-	KeyN = iota
-	KeyP
-	KeyK
-	KeyX
-	KeyE
-	KeyM
-	KeyG
-	KeyU
-	KeyS
-	KeyL
-	KeyF12
-)
-
-func IsKeyPressed(int) bool { return false }
-func SetTargetFPS(fps int)  { delay = time.Second / time.Duration(fps) }
-func BeginDrawing()         {}
-
-type Color uint32 // Win32 COLORREF
-
-func NewColor(r, g, b, a byte) Color {
-	if a != 255 {
-		panic("only opaque colors supported")
-	}
-	return Color(r) | Color(g)<<8 | Color(b)<<16
-}
-
-var (
-	White    = NewColor(255, 255, 255, 255)
-	RayWhite = NewColor(245, 245, 245, 255)
-	Gray     = NewColor(130, 130, 130, 255)
-	SkyBlue  = NewColor(102, 191, 255, 255)
-)
+func BeginDrawing() {}
 
 func ClearBackground(c Color) {
 	brush := checked(gdi.NewProc("CreateSolidBrush").Call(uintptr(c)))
@@ -235,44 +193,18 @@ func DrawText(s string, x, y, size int32, c Color) {
 		uintptr(unsafe.Pointer(&text[0])), uintptr(len(text)-1)))
 }
 
-type Texture2D struct {
-	ID     int
-	pixels []byte
-}
-
-func LoadTexture(path string) Texture2D {
-	f, err := os.Open(path)
-	if err != nil {
-		panic(err)
-	}
-	defer f.Close()
-	im, err := png.Decode(f)
-	if err != nil {
-		panic(err)
-	}
-	if im.Bounds() != image.Rect(0, 0, 384, 216) {
-		panic("unexpected gallery texture dimensions")
-	}
-	buf := image.NewNRGBA(im.Bounds())
-	draw.Draw(buf, buf.Bounds(), im, image.Point{}, draw.Src)
-	for i := 0; i < len(buf.Pix); i += 4 {
-		if buf.Pix[i+3] != 255 {
-			panic("non-opaque texture")
-		}
-		buf.Pix[i], buf.Pix[i+2] = buf.Pix[i+2], buf.Pix[i]
-	}
-	return Texture2D{ID: 1, pixels: buf.Pix}
-}
-
-func UnloadTexture(Texture2D) {} // Only Go-owned pixel storage.
-
 func DrawTexture(tex Texture2D, x, y int32, tint Color) {
-	if tint != White {
-		panic("unsupported tint")
+	if tint != White || tex.ID == 0 || len(tex.pixels) != 384*216*4 {
+		panic("expected an untinted 384x216 texture")
+	}
+	// SetDIBitsToDevice expects BGRX. The shared texture is RGBA.
+	pixels := make([]byte, len(tex.pixels))
+	for i := 0; i < len(pixels); i += 4 {
+		pixels[i], pixels[i+1], pixels[i+2], pixels[i+3] = tex.pixels[i+2], tex.pixels[i+1], tex.pixels[i], 255
 	}
 	info := bitmap(384, 216)
 	rows := checked(gdi.NewProc("SetDIBitsToDevice").Call(back, uintptr(x), uintptr(y),
-		384, 216, 0, 0, 0, 216, uintptr(unsafe.Pointer(&tex.pixels[0])), uintptr(unsafe.Pointer(&info)), 0))
+		384, 216, 0, 0, 0, 216, uintptr(unsafe.Pointer(&pixels[0])), uintptr(unsafe.Pointer(&info)), 0))
 	if rows != 216 {
 		panic("incomplete texture transfer")
 	}
