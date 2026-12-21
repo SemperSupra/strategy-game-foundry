@@ -1,0 +1,40 @@
+name: Qt application-owned viewport trial
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/qt-viewport.yml'
+      - 'rdte/qt-viewport/**'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: rdte/qt-viewport
+      - name: Install system libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libgles2 libopengl0 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0 libxcb-randr0 libxcb-render-util0 libxcb-image0 libxcb-xkb1 libasound2t64 libnss3 libxcomposite1 libxdamage1 libxrandr2 libxtst6
+      - name: Install isolated runtime
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/engine"
+          "$RUNNER_TEMP/engine/bin/python" -m pip install --only-binary=:all: 'PySide6==6.9.3'
+      - name: Run viewport and trusted keyboard trials
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/evidence"
+          git rev-parse HEAD > "$RUNNER_TEMP/evidence/revision.txt"
+          for width in 390 1440; do
+            /usr/bin/time -f 'elapsed=%e maxrss_kib=%M exit=%x' timeout -k 5s 35s "$RUNNER_TEMP/engine/bin/python" rdte/qt-viewport/trial.py "$width" "$RUNNER_TEMP/evidence"
+          done
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: qt-viewport
+          path: ${{ runner.temp }}/evidence/
+          retention-days: 7
