@@ -39,6 +39,7 @@ view.setPage(page)
 view.resize(width, 600)
 view.show()
 result = []
+first = []
 destruction = []
 
 def finish(status):
@@ -75,6 +76,7 @@ def inspect(value):
         assert r["columns"] == (1 if width < 720 else 2), r
         screenshot = output / f"viewport-{width}.png"
         assert view.grab().save(str(screenshot))
+        r["after_advance"] = first[0]
         r["screenshot_sha256"] = hashlib.sha256(screenshot.read_bytes()).hexdigest()
         r["fixture_sha256"] = hashlib.sha256(source).hexdigest()
         (output / f"viewport-{width}.json").write_text(json.dumps(r, sort_keys=True)+"\n")
@@ -88,10 +90,21 @@ def restore_key(_):
     QTest.keyClick(view.focusProxy() or view, Qt.Key.Key_Space)
     QTimer.singleShot(200, lambda: page.runJavaScript("readback()", inspect))
 
+def inspect_advance(value):
+    try:
+        r = json.loads(value)
+        assert r["count"] == 1 and r["status"] == "Count 1", r
+        assert r["events"] == [["advance", True]] and r["focus"] == "advance", r
+        assert not r["errors"], r
+        first.append(r)
+        page.runJavaScript("document.querySelector('#restore').focus();true", restore_key)
+    except Exception as e:
+        print(repr(e), flush=True)
+        finish("failed")
+
 def advance_key(_):
     QTest.keyClick(view.focusProxy() or view, Qt.Key.Key_Space)
-    QTimer.singleShot(200, lambda: page.runJavaScript(
-        "document.querySelector('#restore').focus();true", restore_key))
+    QTimer.singleShot(200, lambda: page.runJavaScript("readback()", inspect_advance))
 
 def loaded(ok):
     if not ok:
