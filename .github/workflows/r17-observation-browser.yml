@@ -38,15 +38,11 @@ jobs:
         run: |
           set -euo pipefail
           node rdte/observation-browser/observe.mjs | tee "$EVIDENCE/observed.log"
-      - name: Verify two-reader offline continuity
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && env.ENGINE != 'chromium' }}
+      - name: Verify two-reader continuity after origin shutdown
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
           set -euo pipefail
-          probe=rdte/browser-qualification/offline.mjs
-          test "$(git hash-object "$probe")" = cd7dce50209815c280e0619c27c7576b607cba2f
-          sed "s/const {chromium}=/const {${ENGINE}:chromium}=/" "$probe" > "$RUNNER_TEMP/check.mjs"
-          grep -F "const {${ENGINE}:chromium}=" "$RUNNER_TEMP/check.mjs"
-          node "$RUNNER_TEMP/check.mjs" | tee "$EVIDENCE/continuity.log"
+          node rdte/observation-browser/origin-down.mjs | tee "$EVIDENCE/continuity.log"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
